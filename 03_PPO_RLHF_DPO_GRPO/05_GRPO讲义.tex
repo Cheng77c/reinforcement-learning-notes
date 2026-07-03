@@ -1,0 +1,456 @@
+% !TEX program = xelatex
+\documentclass[11pt]{ctexart}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{geometry}
+\geometry{a4paper,margin=2.4cm}
+\usepackage{enumitem}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,shapes.geometric,shapes.symbols}
+\usepackage[most]{tcolorbox}
+\usepackage{listings}
+\lstset{basicstyle=\ttfamily\small,breaklines=true,columns=fullflexible,
+  keywordstyle=\color{blue!70!black},commentstyle=\color{green!45!black},
+  showstringspaces=false,frame=single,framesep=4pt,rulecolor=\color{gray!40}}
+
+\newcommand{\E}{\mathbb{E}}
+\renewcommand{\S}{\mathcal{S}}
+\newcommand{\A}{\mathcal{A}}
+\newcommand{\R}{\mathcal{R}}
+\newcommand{\adv}{\hat{A}}
+
+\begin{document}
+
+\section{GRPO：从 PPO 到组内相对策略优化}
+
+大家好，今天的视频是 GRPO，也就是 Group Relative Policy Optimization，组内相对策略优化。这个视频几乎是一期零基础的内容，我们会从 PPO 看起，再过渡到 GRPO。即使对 PPO 没有那么熟，也可以把 GRPO 的损失函数、完整循环流程，以及中间一些关键计算搞明白。
+
+这一节主要讨论四件事：第一，从 PPO 到 GRPO 的改进；第二，PPO 存在的问题，尤其是 value function 和 critic model 的问题；第三，GRPO 的损失函数和完整训练流程；第四，GRPO 里 KL 散度如何计算，以及为什么 KL 估计器在 GRPO 里不只要看数值，还要看梯度。
+
+\subsection{RLHF 里的几个模型}
+
+我们先从 RLHF 的整体流程说起。一个典型的 RLHF 流程大致分三步。第一步做 SFT，也就是监督微调；第二步训练 reward model，奖励模型；第三步用奖励模型来做 PPO 或类似算法的强化学习。
+
+通过 demonstration data 做 SFT 以后，我们得到一个 SFT model。这个模型在后续强化学习里经常被当作参考模型，记为
+\[
+\pi_{\mathrm{ref}}.
+\]
+接着，通过人类偏好数据或者打分数据，我们训练一个奖励模型，记为
+\[
+r_\phi.
+\]
+这里的 \(\phi\) 是奖励模型参数。强化学习阶段要更新的是语言模型策略 \(\pi_\theta\)。在语言模型语境里，\(\pi_\theta\) 既是一个语言模型，也是强化学习里的 policy。
+
+\subsection{LLM 是自回归条件分布}
+
+大语言模型生成回答，本质上是 next token prediction。给定一个 prompt \(q\)，模型按 token 逐步生成
+\[
+o=(o_1,o_2,\ldots,o_T).
+\]
+第 \(t\) 步生成 token \(o_t\) 时，模型看到的是 prompt \(q\) 和已经生成的前缀
+\[
+o_{<t}=(o_1,\ldots,o_{t-1}).
+\]
+因此每一步生成的概率可以写成
+\[
+\pi_\theta(o_t\mid q,o_{<t}).
+\]
+
+所谓自回归，指的就是条件对象来自序列自身的过去：模型用已经生成的 token 来预测下一个 token。整段回答的概率则是这些条件概率的乘积：
+\[
+\pi_\theta(o\mid q)=\prod_{t=1}^{T}\pi_\theta(o_t\mid q,o_{<t}).
+\]
+
+\subsection{PPO 的多轮循环}
+
+PPO 本质上是一个多轮循环更新模型的过程。每一轮里，先用旧模型采样得到序列，再用这些序列来更新当前模型。
+
+在第 \(k\) 轮中，我们把正在更新的模型记为 \(\pi_\theta\)，把采样时使用的旧模型记为 \(\pi_{\theta_{\mathrm{old}}}\)。从 prompt 数据集 \(P(Q)\) 中采样一个问题 \(q\)，用旧模型生成回答
+\[
+o=(o_1,o_2,\ldots,o_T),\qquad o\sim\pi_{\theta_{\mathrm{old}}}(\cdot\mid q).
+\]
+这样就得到一条训练样本 \((q,o)\)。本轮更新完成以后，再把刚得到的新模型赋给旧模型，进入下一轮采样和更新。
+
+\subsection{PPO 里的奖励与 KL 惩罚}
+
+PPO 的下一步是为序列里的 token 计算奖励。课件里给出的形式可以理解为：奖励模型给回答打分，同时再减去一个 KL 相关惩罚，防止当前策略离参考模型太远。一个 token 级别的奖励项可写成近似形式
+\[
+r_t = r_\phi(q,o_{\le t})-\beta
+\log\frac{\pi_{\theta_{\mathrm{old}}}(o_t\mid q,o_{<t})}
+{\pi_{\mathrm{ref}}(o_t\mid q,o_{<t})}.
+\]
+这里 \(r_\phi(q,o_{\le t})\) 是奖励模型的分数，后面这一项衡量旧策略或当前策略相对参考模型的偏离程度。
+
+实际做 RLHF 时，奖励模型通常不是对每个 token 都给一个奖励，而是对完整回答给一个总分。也就是说，绝大多数中间 token 本身没有直接奖励，只有最后完整回答形成以后，奖励模型才给一个序列级分数。
+
+这马上引出 PPO 的关键困难：更新是在 token 级别发生的，但奖励往往只在序列末尾出现。我们需要把序列末尾的奖励信号分配到前面每一个 token 的生成决策上。
+
+\subsection{PPO 为什么需要 value / critic}
+
+PPO 用 value function，也就是 critic model，来解决上面的信用分配问题。critic 学习一个价值函数
+\[
+V_\psi(q,o_{\le t}),
+\]
+表示在当前前缀状态 \((q,o_{\le t})\) 下，后面继续生成所能得到的预期未来回报。
+
+然后 PPO 通常用 GAE，广义优势估计，来计算每个 token 的优势函数。写成标准形式就是
+\[
+\delta_t=r_t+\gamma V_\psi(s_{t+1})-V_\psi(s_t),
+\]
+\[
+\adv_t^{\mathrm{GAE}}=\sum_{\ell=0}^{T-t}(\gamma\lambda)^\ell\delta_{t+\ell}.
+\]
+这里 \(s_t\) 可以理解为当前状态，也就是 prompt 加已经生成的前缀。得到 \(\adv_t\) 以后，PPO 才知道第 \(t\) 个 token 的生成决策是比平均水平更好，还是更差。
+
+\begin{tcolorbox}[title={补充：critic 在这里到底做了什么？}]
+如果整段回答最后得了高分，并不意味着每个 token 都同样好。可能前半段推理关键，后半段只是模板；也可能前面走错了，最后碰巧得到答案。critic 的工作就是估计“当前前缀以后还能拿多少分”，从而把最终奖励拆成每一步的优势信号。
+
+在语言模型 RLHF 里，这件事很难，因为状态空间是任意文本前缀，奖励又通常只有最后一个分数。critic 既大又难学，训练它本身就接近再训练一个大模型。
+\end{tcolorbox}
+
+PPO 的目标函数中有一个经典的裁剪项：
+\[
+\min\left(
+r_t(\theta)\adv_t,\,
+\mathrm{clip}(r_t(\theta),1-\epsilon,1+\epsilon)\adv_t
+\right),
+\]
+其中
+\[
+r_t(\theta)=
+\frac{\pi_\theta(o_t\mid q,o_{<t})}
+{\pi_{\theta_{\mathrm{old}}}(o_t\mid q,o_{<t})}.
+\]
+训练时最大化这个目标来更新策略模型 \(\pi_\theta\)，同时最小化价值估计误差来更新 \(V_\psi\)。
+
+\subsection{PPO 的两个主要问题}
+
+课件里强调 PPO 的两项问题，核心都和 critic 有关。
+
+第一，value model 很大。语言模型 RLHF 里的 value model 通常和正在更新的语言模型规模相当，这会带来显著的存储和计算负担。
+
+第二，value model 很难学。因为奖励模型通常只对完整回答给分，也就是只有最后一个 token 位置真正拿到序列级奖励。我们却需要为每个 token 估计 value、计算 advantage。这等价于把序列末尾的单个奖励信号精准归因到前面每一个 token 的生成决策上。
+
+所以 PPO 里的 critic 是“又大又难学”：它代价高，噪声大，还会成为训练不稳定的来源。
+
+\subsection{GRPO 的核心改进：去掉 critic}
+
+GRPO 对 PPO 的核心改动就是去掉 critic，不再用 GAE 计算优势，而是对同一个�\subsection{KL 的三个估计器}
+
+课件里引用了 John Schulman 总结的三种用于强化学习的 KL 估计器。为了深入分析它们的性质，我们先统一符号。设：
+\[
+r = \log\pi_\theta(x) - \log\pi_{\mathrm{ref}}(x) = \log\frac{\pi_\theta(x)}{\pi_{\mathrm{ref}}(x)}
+\]
+这里令 \(p_\theta(x) = \pi_\theta(x)\)，\(q(x) = \pi_{\mathrm{ref}}(x)\)，则对数概率比可以写为 \(r = \log\frac{p_\theta(x)}{q(x)}\)。
+在 GRPO 训练中，我们想要约束当前策略不要偏离参考策略，因此目标 KL 散度为：
+\[
+D_{\mathrm{KL}}(p_\theta \Vert q) = \E_{x \sim p_\theta} \left[ \log\frac{p_\theta(x)}{q(x)} \right] = \E_{x \sim p_\theta}[r]
+\]
+也就是说，真实的 KL 散度是在当前策略 \(p_\theta\) 的分布下，对对数概率比 \(r\) 求期望。
+
+\subsubsection{1. \(k_1 = r\)：数值无偏，但方差大}
+第一种最直观的估计器是：
+\[
+k_1 = r
+\]
+因为：
+\[
+\E_{x \sim p_\theta}[k_1] = \E_{x \sim p_\theta}[r] = D_{\mathrm{KL}}(p_\theta \Vert q)
+\]
+所以 \(k_1\) 在理论上是一个无偏估计器。
+但是，它在工程上有一个明显的问题：\textbf{单样本的估计值可以为负数}。
+例如，如果某个 token 在当前策略下的概率比参考模型低（即 \(\pi_\theta(x) < \pi_{\mathrm{ref}}(x)\)），那么 \(r < 0\)，从而 \(k_1 < 0\)。然而根据性质，KL 散度整体必定是非负的（\(D_{\mathrm{KL}} \ge 0\)）。
+\(k_1\) 极其依赖大量正负样本的相互抵消来在期望上逼近真实的 KL 均值，因此单样本方差极大，极不稳定。
+
+\subsubsection{2. \(k_2 = \frac{1}{2}r^2\)：数值有偏，但梯度好}
+第二种估计器是：
+\[
+k_2 = \frac{1}{2}r^2
+\]
+它具有以下特点：
+\begin{itemize}
+  \item \textbf{恒非负}：因为有平方项，所以 \(k_2 \ge 0\) 恒成立，避免了单样本为负数带来的不稳定。
+  \item \textbf{二阶近似}：当当前策略与参考策略很接近时，\(r\) 很小，此时 KL 的局部行为由二阶项主导，因此 \(\frac{1}{2}r^2\) 是 KL 散度的良好二阶近似。
+  \item \textbf{数值有偏}：在一般情况下，其期望不等于真实 KL 散度，即 \(\E_{p_\theta}\left[\frac{1}{2}r^2\right] \neq D_{\mathrm{KL}}(p_\theta \Vert q)\)。
+\end{itemize}
+然而，它最关键的优势在于其**梯度形式**。如果把它直接放进 loss 里对 \(\theta\) 求导，由于参考策略 \(\pi_{\mathrm{ref}}\) 固定，对数概率比的梯度为 \(\nabla_\theta r = \nabla_\theta \log \pi_\theta(x)\)。因此有：
+\[
+\nabla_\theta k_2 = r \nabla_\theta \log \pi_\theta(x)
+\]
+而在真实分布采样下，由于期望梯度定理，真实 KL 的梯度为：
+\[
+\nabla_\theta D_{\mathrm{KL}}(p_\theta \Vert q) = \E_{x \sim p_\theta} \left[ r \nabla_\theta \log p_\theta(x) \right]
+\]
+可见，对 \(k_2\) 直接求导得到的梯度结构，与真实 KL 梯度的形式在结构上是高度一致的（均以对数概率比 \(r\) 作为梯度权重）。
+
+\subsubsection{3. \(k_3 = \exp(-r) + r - 1\)：数值无偏且方差低，但直接反传梯度不对}
+第三种估计器定义为：
+\[
+k_3 = \exp(-r) + r - 1
+\]
+其概率比形式为：
+\[
+k_3(x) = \frac{\pi_{\mathrm{ref}}(x)}{\pi_\theta(x)} - 1 - \log\frac{\pi_{\mathrm{ref}}(x)}{\pi_\theta(x)}
+\]
+令 \(u = \frac{\pi_{\mathrm{ref}}(x)}{\pi_\theta(x)}\)，则有 \(k_3 = u - 1 - \log u\)。由于对任意 \(u > 0\)，不等式 \(u - 1 - \log u \ge 0\) 恒成立，因此 \(k_3 \ge 0\)，保证了单样本惩罚非负。
+
+关于其**数值无偏性**，我们可以通过求期望来证明：
+\[
+\E_{x \sim p_\theta}[k_3] = \E_{p_\theta} \left[ \frac{q(x)}{p_\theta(x)} + r - 1 \right] = \E_{p_\theta} \left[ \frac{q(x)}{p_\theta(x)} \right] + \E_{p_\theta}[r] - 1
+\]
+其中第一项：
+\[
+\E_{p_\theta} \left[ \frac{q(x)}{p_\theta(x)} \right] = \sum_{x} p_\theta(x) \frac{q(x)}{p_\theta(x)} = \sum_{x} q(x) = 1
+\]
+因此：
+\[
+\E_{x \sim p_\theta}[k_3] = 1 + D_{\mathrm{KL}}(p_\theta \Vert q) - 1 = D_{\mathrm{KL}}(p_\theta \Vert q)
+\]
+这证明了 \(k_3\) 的期望完全等于真实的 KL 散度。同时，由于其在 \(r=0\) 附近的泰勒展开为：
+\[
+k_3 = \left(1 - r + \frac{1}{2}r^2 - \frac{1}{6}r^3 + \dots\right) + r - 1 = \frac{1}{2}r^2 - \frac{1}{6}r^3 + \dots
+\]
+当策略相近时，\(k_3 \approx \frac{1}{2}r^2\)，消去了一阶波动，因而方差极低。
+
+\begin{tcolorbox}[title={关于无偏性的严谨性说明}]
+需要注意的是，上述无偏性证明建立在样本 \(x\) 严格服从当前策略 \(x \sim \pi_\theta\) 的前提下。而在实际的 GRPO 训练中，样本是从旧策略 \(x \sim \pi_{\theta_{\mathrm{old}}}\) 中采样出来的。因此，\(k_3\) 的无偏性实际上是一种建立在 \(\pi_{\theta_{\mathrm{old}}} \approx \pi_\theta\) 基础上的 on-policy 近似。
+\end{tcolorbox}
+
+\subsection{为什么 GRPO 里不能只看 k3 的数值}
+
+在 PPO 时代，KL 散度通常是作为标量奖惩项（Reward Penalty）加进 Reward 中：
+\[
+R_{\mathrm{total}} = R_{\mathrm{RM}} - \beta KL
+\]
+在计算优势并进行策略更新时，KL 项被当作一个已经算好的**常数标量**，不参与针对策略参数 \(\theta\) 的反向传播求导。我们此时只关心它的数值精度与方差，因此 \(k_3\) 是极佳的选择。
+
+但在 GRPO 中，为了简化架构，KL 散度被直接写进了损失函数（Loss）中：
+\[
+L(\theta) = - \mathcal{J}_{\mathrm{GRPO\_policy}}(\theta) + \beta KL(\theta)
+\]
+这意味着自动求导引擎将直接对 KL 估计器求梯度 \(\nabla_\theta k(x)\)。此时我们必须注意：
+\[
+\text{“数值无偏”（} \E[k] = KL \text{）并不等同于“梯度无偏”（} \E[\nabla_\theta k] = \nabla_\theta KL \text{）}
+\]
+因为在反向传播时，采样出的 token \(x\) 是固定的，Autograd 不会对“样本被采样出来的概率分布”求导，它只会计算当前样本的 log probability 的梯度。这导致了 \(k_2\) 与 \(k_3\) 在梯度上的巨大差异：
+
+\begin{itemize}
+  \item 对于 \(k_2 = \frac{1}{2}r^2\)，其对 \(r\) 的导数为 \(k'_2(r) = r\)，产生的梯度为：
+  \[
+  \nabla_\theta k_2 = r \nabla_\theta \log \pi_\theta(x)
+  \]
+  这与真实 KL 梯度中以 \(r\) 为权重的结构是一致的。
+  \item 对于 \(k_3 = e^{-r} + r - 1\)，其对 \(r\) 的导数为 \(k'_3(r) = 1 - e^{-r}\)，产生的梯度为：
+  \[
+  \nabla_\theta k_3 = (1 - e^{-r}) \nabla_\theta \log \pi_\theta(x)
+  \]
+  这里的梯度权重变成了 \(1 - e^{-r}\)，而不是我们期望的 \(r\)。
+\end{itemize}
+
+我们可以通过不同 \(r\) 值下两者的导数值（即梯度权重）对比来直观地看出差异：
+
+\begin{table}[h]
+\centering
+\begin{tabular}{c|l|c|c}
+\hline
+\(r\) & 含义 & \(k'_2(r) = r\) (梯度权重) & \(k'_3(r) = 1-e^{-r}\) (梯度权重) \\ \hline
+0.1 & 当前策略略高于参考策略 & 0.1 & 0.095 \\
+1.0 & 当前策略明显高于参考策略 & 1.0 & 0.632 \\
+2.0 & 当前策略远高于参考策略 & 2.0 & 0.865 \\
+-1.0 & 当前策略明显低于参考策略 & -1.0 & -1.718 \\
+-2.0 & 当前策略远低于参考策略 & -2.0 & -6.389 \\ \hline
+\end{tabular}
+\caption{\(k_2\) 与 \(k_3\) 的梯度权重对比}
+\label{tab:kl_gradients}
+\end{table}
+
+从表 \ref{tab:kl_gradients} 中可以看出：
+\begin{enumerate}
+  \item 当 \(r > 0\) 较大时（即当前策略过于偏离并高于参考策略），\(k'_3\) 会迅速饱和趋近于 1，导致**梯度惩罚出现饱和**，起不到足够的约束作用；而 \(k'_2\) 会随着偏离程度呈线性增大。
+  \item 当 \(r < 0\) 较小时（即当前策略低于参考策略），\(k'_3\) 的梯度会急剧膨胀（如 \(r=-2\) 时权重高达 \(-6.389\)），导致梯度极不稳定。
+\end{enumerate}
+
+这就是为什么在 GRPO 直接以 loss 优化 KL 的语境下，不能直接使用 \(k_3\) 的梯度。
+
+\subsection{straight-through k3+}
+
+为了完美兼顾“前向数值准确（方差低、无偏）”与“反向梯度正确（不饱和、稳定）”，straight-through (k3+) 方案应运而生。其核心思想是：\textbf{前向传播使用 \(k_3\) 的数值，反向传播使用 \(k_2\) 的梯度}。
+
+在 PyTorch 等框架中，其代码实现为：
+\begin{lstlisting}[language=Python]
+forward_score = kl_penalty_forward(logprob, ref_logprob, kl_penalty)  # k3
+backward_score = 0.5 * (logprob - ref_logprob).square()              # k2
+return backward_score - backward_score.detach() + forward_score.detach()
+\end{lstlisting}
+
+为什么这行 return 能做到这一点？
+\begin{itemize}
+  \item \textbf{前向传播（Forward）}：由于 \(\texttt{detach()}\) 不改变数值，前向计算的结果为：
+  \[
+  \texttt{backward\_score} - \texttt{backward\_score} + \texttt{forward\_score} = \texttt{forward\_score} \quad (\text{即 } k_3)
+  \]
+  因此，前向传播得到的标量 Loss 数值是低方差、非负且无偏的 \(k_3\)。
+  \item \textbf{反向传播（Backward）}：由于 \(\texttt{detach()}\) 后的项没有梯度，自动求导引擎在求导时：
+  \[
+  \nabla_\theta \left( \texttt{backward\_score} - \text{常数} + \text{常数} \right) = \nabla_\theta \texttt{backward\_score} \quad (\text{即 } \nabla_\theta k_2)
+  \]
+  因此，反向传播计算梯度时完全等同于对 \(k_2\) 求导。
+\end{itemize}
+
+这也就是课件所说的 k3+。它可以被形象地比喻为：
+\begin{tcolorbox}[title={直观比喻：测距仪与拉力器}]
+我们可以把 KL 约束比作一个拉着模型不让它偏离原点的“弹簧”。
+\begin{itemize}
+  \item \textbf{前向数值} 回答的是“模型现在离原点有多远”的问题。\(k_3\) 就像是一个精准的测距仪，没有偏差，读数非常稳定。
+  \item \textbf{反向梯度} 回答的是“往回拉的力度该多大”的问题。\(k_2\) 的梯度结构最符合物理拉力的规律，偏得越远拉力越大。
+\end{itemize}
+straight-through (k3+) 的本质就是：\textbf{用 \(k_3\) 来精确测量距离，而用 \(k_2\) 来决定拉回模型的拉力。}
+\end{tcolorbox}v_{i,t} = \adv_i\)）。这种做法被称为“一荣俱荣，一损俱损”，它省去了 Critic 模型，但也分不清回答中每个具体 token 的贡献。
+
+与之相对的是\textbf{过程监督}（Process Supervision）。过程监督会利用过程奖励模型（PRM，Process Reward Model）对回答中的多个推理步骤（Steps）设置检查点并分别打分。
+假设第 \(i\) 条回答共有 \(S\) 个步骤，第 \(s\) 步（\(s=1, \dots, S\)）的原始奖励为 \(r_{i,s}\)。我们首先在组内对第 \(s\) 步的奖励进行标准化：
+\[
+\hat{r}_{i,s} = \frac{r_{i,s} - \bar{r}_s}{\sigma_s + \epsilon}
+\]
+其中 \(\bar{r}_s\) 和 \(\sigma_s\) 分别是该组内所有回答在第 \(s\) 步得分的均值和标准差。
+如果一个 token \(o_{i,t}\) 属于第 \(k\) 个步骤，那么它在策略更新时所使用的优势 \(\adv_{i,t}\) 就不再是整条回答的单一值，而是由该步骤及其后续所有步骤的标准化奖励累加得到（可引入折扣因子 \(\gamma \le 1\)）：
+\[
+\adv_{i,t} = \sum_{j=k}^{S} \gamma^{j-k} \hat{r}_{i,j}
+\]
+在计算 Loss 时，如果使用过程监督，公式中的 \(\adv_i\) 会被替换为每个 token 对应的优势 \(\adv_{i,t}\)。直观上，过程监督比结果监督更细致，能够准确定位并惩罚发生错误的具体步骤，同时保留前面已做对步骤的正面奖励。
+
+\subsection{GRPO 的概率比与裁剪目标}
+
+GRPO 仍然保留了类似 PPO 的概率比和 clip 机制。对第 \(i\) 条回答的第 \(t\) 个 token，概率比为
+\[
+r_{i,t}(\theta)=
+\frac{\pi_\theta(o_{i,t}\mid q,o_{i,<t})}
+{\pi_{\theta_{\mathrm{old}}}(o_{i,t}\mid q,o_{i,<t})}.
+\]
+裁剪目标为
+\[
+\mathrm{clip}\left(r_{i,t}(\theta),1-\epsilon,1+\epsilon\right)\adv_i.
+\]
+token 级损失项可以写成
+\[
+L_{i,t}=
+\min\left(
+r_{i,t}(\theta)\adv_i,\,
+\mathrm{clip}(r_{i,t}(\theta),1-\epsilon,1+\epsilon)\adv_i
+\right).
+\]
+
+整合起来，GRPO 的目标函数可写成
+\[
+\begin{aligned}
+\mathcal{J}_{\mathrm{GRPO}}(\theta)=
+\E\Bigg[
+\frac{1}{G}\sum_{i=1}^{G}\frac{1}{|o_i|}
+\sum_{t=1}^{|o_i|}
+\Big(&
+\min\big(r_{i,t}(\theta)\adv_i,\,
+\mathrm{clip}(r_{i,t}(\theta),1-\epsilon,1+\epsilon)\adv_i\big)\\
+&-\beta D_{\mathrm{KL}}(\pi_\theta\Vert \pi_{\mathrm{ref}})
+\Big)
+\Bigg].
+\end{aligned}
+\]
+
+\subsection{GRPO 中 KL 的位置变化}
+
+GRPO 相比 PPO 的另一项改动，是 KL 散度直接加到 loss 里，而不是像 PPO/RLHF 的某些写法那样加到 reward 里作为 penalty。
+
+这件事看起来只是位置变了，但影响很大。因为当 KL 只是 reward shaping 的一部分时，我们更关心 KL 估计值的数值和方差；但当 KL 被直接放进 loss 里，它会参与反向传播，我们就必须关心 KL 估计器的梯度是否正确。
+
+\subsection{KL 散度的直觉}
+
+KL 散度衡量的是两个分布之间的差异。在 GRPO 里，它衡量当前策略 \(\pi_\theta\) 和参考策略 \(\pi_{\mathrm{ref}}\) 的偏离程度。直觉上，奖励模型希望模型朝高奖励方向更新，而 KL 项像一个弹簧，防止模型离参考模型太远。
+
+如果没有 KL 约束，模型可能会为了获得高奖励而 reward hacking，例如生成奖励模型喜欢但不符合人类偏好的格式、模板或重复内容。参考模型通常来自 SFT，它保留了语言流畅性、基本知识和初始对齐能力。KL 约束就是让 RL 更新不要把这些能力破坏掉。
+
+\subsection{KL 的三个估计器}
+
+课件里引用了 John Schulman 讲过的三种 KL 估计器。设
+\[
+r=\log\pi_\theta(x)-\log\pi_{\mathrm{ref}}(x).
+\]
+
+第一种是 \(k_1\)：
+\[
+k_1=r.
+\]
+它无偏，求期望后等于真实 KL 散度，但方差大。因为它是两个 log probability 的差，单样本值可能为负；而真实 KL 散度非负，所以单样本波动会很大。
+
+第二种是 \(k_2\)：
+\[
+k_2=\frac{1}{2}r^2.
+\]
+这可以看作二阶泰勒近似。它数值上有偏，但总是非负，方差较低。
+
+第三种是 \(k_3\)：
+\[
+k_3=\exp(-r)+r-1.
+\]
+把它改写成策略概率比的形式，就是
+\[
+k_3(x)=
+\frac{\pi_{\mathrm{ref}}(x)}{\pi_\theta(x)}
+-1-\log\frac{\pi_{\mathrm{ref}}(x)}{\pi_\theta(x)}.
+\]
+DeepSeekMath 的 GRPO 使用的就是这种估计器。它数值上无偏，而且方差很小。另一个好处是它恒为非负，因为对任意 \(u>0\) 都有
+\[
+u-1-\log u\ge 0.
+\]
+令 \(u=\pi_{\mathrm{ref}}(x)/\pi_\theta(x)\)，就得到 \(k_3(x)\ge 0\)。
+
+\subsection{为什么 GRPO 里不能只看 k3 的数值}
+
+在 PPO 时代，KL 散度常常在奖励里作为惩罚项出现。当时最看重的是估计值本身是否无偏、方差是否低。因此 Schulman 推荐 \(k_3\)，因为它前向数值很好。
+
+但在 GRPO 里，KL 被直接加到损失函数中。这意味着它不只是一个数值指标，而是会对 \(\theta\) 求梯度、参与反向传播。于是我们不仅要问“这个 KL 估计值准不准”，还要问“这个估计器的梯度是不是我们真正想优化的 KL 梯度”。
+
+对 \(k_3\) 求梯度，可以看到它的梯度项和真实 KL 的梯度之间差了一个 log 相关因子。课件给出的结论是：
+\begin{itemize}[leftmargin=2em]
+  \item \(k_2\) 估计器数值有偏，但梯度与真实 KL 散度梯度一致；
+  \item \(k_3\) 估计器数值无偏，但期望梯度不准。
+\end{itemize}
+
+这就是视频最后强调的关键点：GRPO 时代既然要通过 loss 来优化 KL 项，只用 \(k_3\) 就不再那么合适。
+
+\subsection{straight-through k3+}
+
+为了解决前向数值和反向梯度不能同时最优的问题，可以使用 straight-through 技巧。代码形式大致是：
+
+\begin{lstlisting}[language=Python]
+forward_score = kl_penalty_forward(logprob, ref_logprob, kl_penalty)
+backward_score = 0.5 * (logprob - ref_logprob).square()
+return backward_score - backward_score.detach() + forward_score.detach()
+\end{lstlisting}
+
+这里的 \texttt{forward\_score} 对应 \(k_3\)，用于前向传播，保证 KL 惩罚的数值估计更准确；\texttt{backward\_score} 对应 \(k_2\)，用于反向传播，保证梯度更接近真实 KL 的梯度。
+
+为什么这行 return 能做到这一点？因为
+\[
+\texttt{backward\_score}-\texttt{backward\_score.detach()}
+\]
+在前向数值上等于 0，但反向时保留 \(\texttt{backward\_score}\) 的梯度；而
+\[
+\texttt{forward\_score.detach()}
+\]
+在前向数值上提供 \(k_3\)，但反向时不传梯度。这样就实现了：
+\[
+\text{前向传播使用 }k_3,\qquad
+\text{反向传播使用 }k_2.
+\]
+
+这也就是课件所说的 k3+：前向传播和反向传播同时准确一些。
+
+\subsection{总结}
+
+GRPO 的第一项核心改进，是去掉 PPO 里的 value/critic，不再训练一个又大又难学的价值模型，而是对同一个 prompt 采样多条回答，用组内平均奖励作为 baseline，用组内标准差归一化，得到相对优势。
+
+GRPO 的第二项核心改进，是把 KL 散度直接放进 loss 里。这使得 KL 估计器的选择变得更微妙：在只看数值时，\(k_3\) 很好；但当 KL 参与梯度更新时，还要考虑反向传播是否正确。因此 straight-through k3+ 用 \(k_3\) 做前向、用 \(k_2\) 做反向，是一个更适合 GRPO 训练语境的折中。
+
+以上就是这期视频关于 DeepSeekMath 里 GRPO 算法的主要内容。后续如果继续讲 GRPO 的改进，例如 GSPO、DAPO 等算法，就可以在这个框架上继续往下看。
+
+\end{document}

@@ -1,0 +1,1144 @@
+% !TEX program = xelatex
+\documentclass[11pt]{ctexart}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{geometry}
+\geometry{a4paper,margin=2.4cm}
+\usepackage{enumitem}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,shapes.geometric,shapes.symbols,calc}
+\usepackage[most]{tcolorbox}
+\usepackage{hyperref}
+\hypersetup{colorlinks=true,linkcolor=blue!55!black,linktoc=all}
+
+\newcommand{\E}{\mathbb{E}}
+\renewcommand{\S}{\mathcal{S}}
+\newcommand{\A}{\mathcal{A}}
+\newcommand{\R}{\mathcal{R}}
+\newcommand{\T}{\boldsymbol{\theta}}
+\providecommand{\adv}{\mathrm{adv}}
+
+\title{\textbf{深度强化学习基础——策略梯度中的 Baseline}\\[4pt]\large Baseline、REINFORCE with Baseline、A2C 及其异同}
+\author{整理自 王树森《深度强化学习基础》系列}
+\date{}
+
+\begin{document}
+\maketitle
+
+\begin{quote}
+\small\itshape 这一系列（共四讲）专门讲策略梯度里的 \textbf{baseline}。第一讲说明为什么可以在策略梯度里减去一个与动作无关的 baseline 而不改变期望、却能降低方差；
+第二讲把 baseline 取为状态价值、用价值网络近似，得到 \textbf{REINFORCE with Baseline}；
+第三讲把蒙特卡洛回报换成 TD target，得到 \textbf{Advantage Actor-Critic（A2C）}；
+第四讲对比 REINFORCE with Baseline 与 A2C，指出二者共用同一套网络、REINFORCE 只是 A2C 的一个特例。
+公式以王树森课程幻灯片为准。
+\end{quote}
+
+\tableofcontents
+\newpage
+
+
+% ===== sec_ws1_baseline =====
+
+\section{策略梯度中的 Baseline}
+
+大家好，我是王树森。从这节课开始，我们要研究策略学习。这节课的主要内容是 policy gradient with
+baseline——我们要往策略梯度里面加入 baseline（基线）。加入 baseline 的好处是可以\textbf{降低方差}，
+让算法\textbf{收敛更快}。这节课我们先做数学推导，得到带有 baseline 的策略梯度；在后面两节课里，
+我们再用这种带 baseline 的策略梯度来学习策略网络。这节课的内容全部都是数学推导，虽然公式看起来有点多，
+但其实每一步都很简单，只要跟着一步一步推下来，你就会发现结论非常漂亮：加一个不影响期望的 baseline，
+既不改变策略梯度的正确性，又能把估计的方差压下来。
+
+\subsection{复习策略梯度}
+
+我们先来复习一下策略梯度。策略梯度是关于策略网络参数求的导数。策略网络 $\pi(a\mid s;\T)$
+是一个神经网络，它的参数是 $\T$，我们用这个策略网络来控制 agent（智能体）做运动。
+
+状态价值函数 $V_\pi$ 是动作价值函数 $Q_\pi$ 的期望，这个期望是关于动作 $A$ 求的——我们把动作
+$A$ 当作随机变量，它的概率密度函数就是策略网络 $\pi$。我们可以把这个期望等价地写成连加的形式：
+\[
+V_\pi(s)=\E_{A\sim\pi}\big[Q_\pi(s,A)\big]=\sum_a \pi(a\mid s;\T)\cdot Q_\pi(s,a).
+\]
+这里期望里面有策略网络 $\pi(a\mid s;\T)$，它的参数是 $\T$，所以求出来的状态价值 $V_\pi$
+也就依赖于参数 $\T$。策略梯度就是状态价值 $V_\pi$ 关于 $\T$ 的导数。这个公式我们以前推导过，
+策略梯度可以写成期望的形式：
+\[
+\frac{\partial V_\pi(s)}{\partial \T}
+=\E_{A\sim\pi}\!\left[\frac{\partial \ln\pi(A\mid s;\T)}{\partial \T}\cdot Q_\pi(s,A)\right].
+\]
+期望里面是 $\ln\pi$ 关于 $\T$ 的导数，再乘以动作价值 $Q_\pi$。这就是不带 baseline 的策略梯度。
+
+\subsection{Baseline 的定义与它的性质}
+
+现在我们开始推导策略梯度中的 baseline。策略梯度方法常常用 baseline 来降低方差，从而让收敛更快。
+所谓 baseline，指的是一个函数 $b$，它\textbf{是什么都可以}，但是有一个要求：\textbf{$b$ 不能依赖于动作 $A$}。
+
+下面我们要证明 baseline 的一个理论性质。我们关注这样一项——它是 $b$ 乘以 $\ln\pi$ 关于 $\T$ 的导数，
+再关于动作 $A$ 求期望。我要证明这个期望等于零：
+\[
+\E_{A\sim\pi}\!\left[b\cdot\frac{\partial \ln\pi(A\mid s;\T)}{\partial \T}\right]=0 .
+\]
+我们已经假设 $b$ 不依赖于动作 $A$，而这个期望是关于 $A$ 求的，所以我们可以\textbf{把 $b$ 从期望里面
+提出来}，移到期望外面：
+\[
+\E_{A\sim\pi}\!\left[b\cdot\frac{\partial \ln\pi(A\mid s;\T)}{\partial \T}\right]
+=b\cdot \E_{A\sim\pi}\!\left[\frac{\partial \ln\pi(A\mid s;\T)}{\partial \T}\right].
+\]
+现在 $b$ 已经被提到期望外面了。我们再看剩下的这一项，它是 $\ln\pi$ 关于 $\T$ 的导数的期望。
+我们把这个期望按定义展开成连加的形式。展开之后有两项：一项是策略网络 $\pi(a\mid s;\T)$，
+它是动作 $a$ 的概率密度函数；另一项是期望里的内容，也就是 $\ln\pi$ 关于 $\T$ 的导数：
+\[
+b\cdot \E_{A\sim\pi}\!\left[\frac{\partial \ln\pi(A\mid s;\T)}{\partial \T}\right]
+=b\cdot \sum_a \pi(a\mid s;\T)\cdot\frac{\partial \ln\pi(a\mid s;\T)}{\partial \T}.
+\]
+接下来我们用\textbf{链式法则}把 $\ln\pi$ 的导数展开。$\ln\pi$ 对 $\T$ 求导，等于 $\dfrac{1}{\pi}$
+再乘以 $\pi$ 关于 $\T$ 的导数，这是链式法则展开后的结果：
+\[
+b\cdot \sum_a \pi(a\mid s;\T)\cdot
+\left[\frac{1}{\pi(a\mid s;\T)}\cdot\frac{\partial \pi(a\mid s;\T)}{\partial \T}\right].
+\]
+现在我们注意到，连加里面有两个 $\pi(a\mid s;\T)$，一个在分子、一个在分母，把它们\textbf{消掉}。
+消掉之后，连加里面就只剩下 $\pi$ 关于 $\T$ 的导数这一项了：
+\[
+b\cdot \sum_a \frac{\partial \pi(a\mid s;\T)}{\partial \T}.
+\]
+现在只剩下 $b$ 乘以一个连加。这个连加（求和）是关于动作 $a$ 求的，而连加里面的\textbf{求导是关于 $\T$ 求的}——
+连加的对象和求导的对象不一样，所以我们可以\textbf{把关于 $a$ 的连加符号放进导数里面去}：
+\[
+b\cdot \sum_a \frac{\partial \pi(a\mid s;\T)}{\partial \T}
+=b\cdot \frac{\partial \sum_a \pi(a\mid s;\T)}{\partial \T}.
+\]
+现在连加被推进了导数里面。我们再看这个连加：$\pi$ 是一个概率密度函数，所以\textbf{对 $\pi$ 关于所有动作
+求连加，结果等于 $1$}。于是我们可以把连加替换成常数 $1$。常数 $1$ 关于 $\T$ 求导，结果显然是零：
+\[
+b\cdot \frac{\partial \sum_a \pi(a\mid s;\T)}{\partial \T}
+=b\cdot \frac{\partial\, 1}{\partial \T}=0 .
+\]
+这样我们就证明出了 baseline 的一个重要性质：$b$ 乘以 $\ln\pi$ 关于 $\T$ 的梯度，然后关于动作 $A$
+求期望，结果等于零。我们把它写成一个引理：
+
+\begin{tcolorbox}[colback=gray!8,colframe=gray!55,arc=2pt,boxrule=0.6pt]
+\textbf{Baseline 的性质。} 如果 $b$ 与动作 $A$ 无关，那么
+\[
+\E_{A\sim\pi}\!\left[b\cdot\frac{\partial \ln\pi(A\mid s;\T)}{\partial \T}\right]=0 .
+\]
+\end{tcolorbox}
+
+\subsection{把 Baseline 加进策略梯度}
+
+我们要拿刚刚证明出的这个性质，往策略梯度里面添加 baseline。根据定义，策略梯度是状态价值 $V_\pi$
+关于 $\T$ 的梯度。这个公式我在之前策略学习的课上推导过，策略梯度可以写成这样：
+\[
+\frac{\partial V_\pi(s)}{\partial \T}
+=\E_{A\sim\pi}\!\left[\frac{\partial \ln\pi(A\mid s;\T)}{\partial \T}\cdot Q_\pi(s,A)\right].
+\]
+现在我在这个公式后面\textbf{减去}刚才那一项——我们刚刚证明过它等于零，所以减去它不会改变等式：
+\[
+\frac{\partial V_\pi(s)}{\partial \T}
+=\E_{A\sim\pi}\!\left[\frac{\partial \ln\pi(A\mid s;\T)}{\partial \T}\cdot Q_\pi(s,A)\right]
+-\underbrace{\E_{A\sim\pi}\!\left[\frac{\partial \ln\pi(A\mid s;\T)}{\partial \T}\cdot b\right]}_{\text{等于零}}.
+\]
+这两项的期望是一样的（都是关于 $A\sim\pi$ 求的），我们把它们合并起来。第一项里是动作价值 $Q_\pi$，
+第二项里是 baseline $b$，合并之后就得到下面这个\textbf{带 baseline 的策略梯度公式}：
+\[
+\frac{\partial V_\pi(s)}{\partial \T}
+=\E_{A\sim\pi}\!\left[\frac{\partial \ln\pi(A\mid s;\T)}{\partial \T}\cdot\big(Q_\pi(s,A)-b\big)\right].
+\]
+这个公式里面就包含了 baseline。总结一下，我们证明出了下面这个定理：
+
+\begin{tcolorbox}[colback=gray!8,colframe=gray!55,arc=2pt,boxrule=0.6pt]
+\textbf{定理。} 如果 baseline $b$ 与动作 $A_t$ 无关，那么策略梯度可以写成带 baseline 的形式：
+\[
+\frac{\partial V_\pi(s_t)}{\partial \T}
+=\E_{A_t\sim\pi}\!\left[\frac{\partial \ln\pi(A_t\mid s_t;\T)}{\partial \T}\cdot\big(Q_\pi(s_t,A_t)-b\big)\right].
+\]
+\end{tcolorbox}
+
+请注意，baseline $b$ \textbf{不会影响正确性}：不管 $b$ 取什么，只要它跟动作 $A_t$ 无关，
+得到的期望都完全一样。
+
+\subsection{既然 $b$ 不影响期望，为什么还要用它？}
+
+你可能会问这样一个问题：既然用任何 $b$ 都不影响策略梯度，那用不用 $b$、用什么 $b$ 岂不是毫无差别？
+那我干嘛还要费劲去用 $b$ 呢？
+
+原因是这样的。算法里真正用的策略梯度\textbf{并不是}上面那个带期望的公式，而是对它的\textbf{蒙特卡洛近似}。
+$b$ 不会影响期望，但是\textbf{会影响蒙特卡洛近似}。如果我们选的 $b$ 比较好、比较接近 $Q_\pi$，
+那么 $b$ 会让蒙特卡洛近似的\textbf{方差降低}，算法就会\textbf{收敛更快}。下面我们就来推导这个蒙特卡洛近似。
+
+\subsection{蒙特卡洛近似}
+
+刚才得到的带 baseline 的策略梯度公式里面有期望，而直接求这个期望通常比较困难，所以我们常用蒙特卡洛
+来近似期望。先看这个公式，它把策略梯度写成了期望的形式：
+\[
+\frac{\partial V_\pi(s_t)}{\partial \T}
+=\E_{A_t\sim\pi}\Big[\underbrace{\frac{\partial \ln\pi(A_t\mid s_t;\T)}{\partial \T}
+\cdot\big(Q_\pi(s_t,A_t)-b\big)}_{=\,\mathbf{g}(A_t)}\Big].
+\]
+我们把期望里面的这一项记作 $\mathbf{g}(A_t)$。它依赖于随机变量 $A_t$，而这个期望正是关于动作 $A_t$
+求的，$A_t$ 的概率密度函数是策略网络 $\pi$。于是我们可以\textbf{根据 $\pi$ 做随机抽样}，得到一个具体的
+动作 $a_t\sim\pi(\cdot\mid s_t;\T)$，然后计算 $\mathbf{g}(a_t)$。这个算出来的 $\mathbf{g}(a_t)$
+就是上面那个期望的\textbf{蒙特卡洛近似}。
+
+$\mathbf{g}(a_t)$ 显然是策略梯度的一个\textbf{无偏估计}，这是因为 $\mathbf{g}(A_t)$ 关于 $A_t$
+的期望正好等于策略梯度：
+\[
+\E_{A_t\sim\pi}\big[\mathbf{g}(A_t)\big]=\frac{\partial V_\pi(s_t)}{\partial \T}.
+\]
+
+\subsection{随机策略梯度与梯度上升}
+
+$\mathbf{g}(a_t)$ 其实是一个\textbf{随机梯度}——因为其中的 $a_t$ 是随机抽样得到的，所以 $\mathbf{g}(a_t)$
+带有随机性。它是对真正策略梯度的蒙特卡洛近似。在实际训练策略网络的时候，大家用的都是这个随机梯度
+$\mathbf{g}(a_t)$，而\textbf{不是}用真正的策略梯度。我们把这个随机策略梯度单独写出来：
+\[
+\mathbf{g}(a_t)=\frac{\partial \ln\pi(a_t\mid s_t;\T)}{\partial \T}\cdot\big(Q_\pi(s_t,a_t)-b\big).
+\]
+实际训练策略网络的时候，我们用\textbf{随机梯度上升}来更新参数 $\T$：
+\[
+\T \leftarrow \T + \beta\cdot\mathbf{g}(a_t).
+\]
+这里 $\mathbf{g}(a_t)$ 就是随机梯度，前面的 $\beta$ 是学习率。这样做梯度上升，可以让状态价值变大，
+也就意味着让策略变得更好。
+
+我们再回过头来看这个公式里面的 $b$。前面我们证明了：只要 $b$ 跟动作 $A_t$ 无关，$b$ 就\textbf{不会
+影响策略梯度的正确性}。策略梯度是 $\mathbf{g}(A_t)$ 的期望，不论 $b$ 是什么函数，只要它跟 $A_t$ 无关，
+$b$ 都不会改变 $\mathbf{g}(A_t)$ 的期望。可是虽然 $b$ 不影响 $\mathbf{g}(A_t)$ 的\textbf{期望}，
+它显然会影响 $\mathbf{g}(A_t)$ 本身——看上面 $\mathbf{g}(a_t)$ 的公式，用不同的 $b$ 就会得到不同的
+$\mathbf{g}(a_t)$。如果选取的 $b$ 很好、很接近 $Q_\pi$，那么随机策略梯度 $\mathbf{g}(a_t)$ 的\textbf{方差
+就会小}，就会让算法\textbf{收敛得更快}。这就是为什么我们要用 $b$。
+
+\subsection{两种常见的 Baseline}
+
+我们已经推导出了带 baseline 的策略梯度，其中 baseline $b$ 是什么都可以，只要它跟动作 $A$ 无关。
+下面我介绍两种常见的 baseline。回顾前面推导出的公式：如果 $b$ 不依赖于当前时刻的动作 $A_t$，
+那么策略梯度可以写成带 baseline 的形式，期望里就带有这个 baseline $b$。
+
+\paragraph{第一种：$b=0$（trivial 情况）。}
+最简单的一种就是让 $b=0$，也就是\textbf{不使用 baseline}。如果让 $b=0$，那么带 baseline 的公式就退化成
+\textbf{标准的策略梯度}，也就是不带 baseline 的策略梯度：
+\[
+\frac{\partial V_\pi(s_t)}{\partial \T}
+=\E_{A_t\sim\pi}\!\left[\frac{\partial \ln\pi(A_t\mid s_t;\T)}{\partial \T}\cdot Q_\pi(s_t,A_t)\right].
+\]
+
+\paragraph{第二种：$b=V_\pi(s_t)$（状态价值）。}
+一种很常见的 baseline 是\textbf{状态价值 $V_\pi$}。$V_\pi$ 只依赖于当前状态 $s_t$，而状态 $s_t$
+是在做动作\textbf{之前}就已经被观测到的，所以 $V_\pi(s_t)$ 不依赖于 $A_t$。于是这样一个关于 $s_t$
+的函数满足我们的要求，可以作为 baseline：
+\[
+b=V_\pi(s_t)\ \text{与}\ A_t\ \text{无关}.
+\]
+我们再思考一个问题：为什么要用这样一个 baseline 呢？道理是这样的——如果 $b$ 很接近 $Q_\pi$，
+那么在用蒙特卡洛近似这个期望的时候，方差会减小，从而让算法收敛更快。而状态价值 $V_\pi$ 恰恰就很接近
+$Q_\pi$。根据定义，$V_\pi$ 是 $Q_\pi$ 关于动作 $A$ 求的期望：
+\[
+V_\pi(s_t)=\E_{A_t}\big[Q_\pi(s_t,A_t)\big].
+\]
+作为期望，$V_\pi$ 显然\textbf{接近} $Q_\pi$，所以用 $V_\pi$ 来做 baseline 是很合适的。
+直观地说，$Q_\pi(s_t,A_t)-V_\pi(s_t)$ 衡量的是：在状态 $s_t$ 下做动作 $A_t$，比起平均水平到底好多少。
+当 $b$ 取到 $V_\pi(s_t)$ 时，这个差往往接近于零、上下波动很小，蒙特卡洛抽样得到的随机梯度也就更稳定，
+方差自然就降了下来。至于 $V_\pi$ 本身怎么估计出来，我们会在后面讲 actor-critic 的时候，用一个价值网络
+来近似它，这里先不展开。
+
+这节课就讲到这里。如果没看懂上面的数学推导，请一定自己动手再做一遍推导。下节课我们把 baseline 与
+REINFORCE 算法结合起来，用来训练策略网络。
+
+
+\clearpage
+
+
+% ===== sec_ws2_reinforce_bl =====
+
+\section{REINFORCE with Baseline}
+
+大家好，我是王树森。这节课我们学习一种策略梯度算法，叫做 REINFORCE with Baseline。我们要用到上节课学的 baseline 方法，把状态价值 $V_\pi$ 作为策略梯度中的 baseline。在正式推导之前，我先带大家复习几个概念，稍后都会用到。
+
+\subsection{复习：价值函数}
+
+第一个概念是 Discounted Return，也就是折扣回报，我把它记作 $U_t$。它可以写成下面这种形式：
+
+\begin{equation}
+U_t \;=\; R_t + \gamma\cdot R_{t+1} + \gamma^2\cdot R_{t+2} + \gamma^3\cdot R_{t+3} + \cdots
+\end{equation}
+
+这里的 $R$ 是环境给的奖励，$\gamma$ 是一个介于 $0$ 到 $1$ 之间的折扣率。你要注意，在 $t$ 时刻，未来的奖励 $R$ 都是未知的，而且是带有随机性的，所以我用大写字母来表示这些 $R$。既然这些奖励 $R$ 都是随机的，那么由它们加权求和得到的回报 $U_t$ 自然也是随机的，所以我也用大写字母 $U_t$ 来表示它。
+
+第二个概念是动作价值函数，记作 $Q_\pi$。它是回报 $U_t$ 的条件期望：
+
+\begin{equation}
+Q_\pi(s_t,a_t) \;=\; \E\!\left[\,U_t \mid s_t,\,a_t\,\right].
+\end{equation}
+
+这个期望消掉了未来所有的状态和动作，所以求完期望之后，$Q_\pi$ 就只依赖于当前的状态 $s_t$ 和当前的动作 $a_t$ 了。
+
+第三个概念是状态价值函数 $V_\pi$。它是动作价值 $Q_\pi$ 关于动作的期望：
+
+\begin{equation}
+V_\pi(s_t) \;=\; \E_{A}\!\left[\,Q_\pi(s_t,A) \mid s_t\,\right].
+\end{equation}
+
+也就是说，我们在 $Q_\pi$ 的基础上，进一步把当前动作 $A$ 也用期望消掉，于是 $V_\pi$ 就只跟当前状态 $s_t$ 有关了。这三个价值函数就是我们接下来要反复用到的工具。
+
+\subsection{对策略梯度做近似}
+
+复习完价值函数之后，我们来复习一下上节课讲的策略梯度，然后对它做近似。这是上节课我们推导出来的策略梯度，它是状态价值 $V_\pi$ 关于策略网络参数 $\theta$ 的梯度：
+
+\begin{equation}
+\frac{\partial V_\pi(s_t)}{\partial \theta}
+\;=\;
+\E_{A_t\sim\pi}\!\left[\,
+\frac{\partial \ln \pi(A_t\mid s_t;\theta)}{\partial \theta}
+\cdot\Big(Q_\pi(s_t,A_t) - V_\pi(s_t)\Big)
+\right].
+\end{equation}
+
+你看，策略梯度是一个期望的形式，期望里面是 $\log \pi$ 关于 $\theta$ 的导数，再乘以 $Q_\pi$ 减去 $V_\pi$。这里减去的状态价值 $V_\pi$ 就是我们说的 baseline。上节课我们讲过，无论是用这个 $V_\pi$ 作为 baseline，还是干脆把 $V_\pi$ 去掉，都不会影响这个期望的取值；但是当我们做蒙特卡洛近似的时候，这个 baseline 可以降低方差，从而加速收敛。
+
+我们来仔细看一下期望里面的这一项，我把它整个记作 $\mathbf{g}(A_t)$：
+
+\begin{equation}
+\mathbf{g}(A_t)
+\;=\;
+\frac{\partial \ln \pi(A_t\mid s_t;\theta)}{\partial \theta}
+\cdot\Big(Q_\pi(s_t,A_t) - V_\pi(s_t)\Big).
+\end{equation}
+
+它跟随机变量 $A_t$ 有关。这个期望是关于动作 $A_t$ 求的，而 $A_t$ 的概率密度函数就是策略网络 $\pi$，所以我们可以根据 $\pi$ 做随机抽样，得到一个具体的动作，也就是小写的 $a_t$：
+
+\begin{equation}
+a_t \;\sim\; \pi(\,\cdot \mid s_t;\theta\,).
+\end{equation}
+
+抽样得到 $a_t$ 之后，$\mathbf{g}(a_t)$ 就是策略梯度的一个无偏估计，因为它的期望恰好等于策略梯度本身。我们把 $\mathbf{g}(a_t)$ 称作随机策略梯度（Stochastic policy gradient），它是策略梯度的一个随机近似：
+
+\begin{equation}
+\mathbf{g}(a_t)
+\;=\;
+\frac{\partial \ln \pi(a_t\mid s_t;\theta)}{\partial \theta}
+\cdot\Big(Q_\pi(s_t,a_t) - V_\pi(s_t)\Big).
+\end{equation}
+
+用 $\mathbf{g}(a_t)$ 来代替原来的期望，这本身就是一种蒙特卡洛方法。
+
+现在我们有了随机策略梯度，就想用它来更新策略网络。然而你看这个公式里面还有未知项：我们并不知道 $Q_\pi$ 和 $V_\pi$ 到底是什么，所以还得继续对它们两个做近似。
+
+我们先来近似 $Q_\pi$。回忆一下，根据定义，$Q_\pi(s_t,a_t)$ 是回报大写 $U_t$ 的条件期望。既然是期望，我们就可以再做一次蒙特卡洛近似：拿观测到的回报小写 $u_t$ 来近似 $Q_\pi$。用一个观测值去近似期望，这也是蒙特卡洛。用小 $u_t$ 近似 $Q_\pi$ 得到的算法，就叫做 REINFORCE。具体是这样做的：
+
+\begin{tcolorbox}[colback=blue!3,colframe=blue!55!black,title=\textbf{用蒙特卡洛近似 $Q_\pi(s_t,a_t)\approx u_t$（REINFORCE）}]
+\begin{itemize}[leftmargin=1.4em,itemsep=3pt]
+  \item 我们玩一局游戏一直到结束，观测到一条完整的轨迹，从当前时刻的 $s_t,a_t,r_t$ 一直到游戏结束时刻的 $s_n,a_n,r_n$：
+  \[
+  s_t,\,a_t,\,r_t,\,s_{t+1},\,a_{t+1},\,r_{t+1},\,\cdots,\,s_n,\,a_n,\,r_n.
+  \]
+  \item 把从 $t$ 时刻开始的所有奖励做加权求和，得到回报 $u_t$：
+  \[
+  u_t \;=\; \sum_{i=t}^{n} \gamma^{\,i-t}\cdot r_i.
+  \]
+  \item 这个 $u_t$ 就是动作价值 $Q_\pi(s_t,a_t)$ 的一个无偏估计。
+\end{itemize}
+\end{tcolorbox}
+
+REINFORCE 算法就是用观测到的回报小 $u_t$ 来近似 $Q_\pi$。
+
+近似完 $Q_\pi$，公式里还剩下一项状态价值 $V_\pi$。我们同样不知道 $V_\pi$ 是什么，所以也要对它做近似。这里我们换一种思路：用一个神经网络来近似 $V_\pi$，把这个神经网络记作 $v(s;\mathbf{w})$，它就叫做价值网络（Value Network）。
+
+\begin{equation}
+V_\pi(s) \;\approx\; v(s;\mathbf{w}).
+\end{equation}
+
+把这三处近似都代进去，就得到了最终近似出来的策略梯度。我们知道策略网络 $\pi$，知道回报 $u_t$，还知道价值网络 $v$，于是就可以直接算出这个近似的策略梯度：
+
+\begin{equation}
+\frac{\partial V_\pi(s_t)}{\partial \theta}
+\;\approx\;
+\mathbf{g}(a_t)
+\;\approx\;
+\frac{\partial \ln \pi(a_t\mid s_t;\theta)}{\partial \theta}
+\cdot\Big(u_t - v(s_t;\mathbf{w})\Big).
+\end{equation}
+
+为了能把策略梯度算出来，我们一共做了三次近似。我把这三次近似总结一下：
+
+\begin{tcolorbox}[colback=gray!5,colframe=gray!55!black,title=\textbf{三次近似（Summary of Approximations）}]
+\begin{enumerate}[leftmargin=1.6em,itemsep=3pt]
+  \item 第一次，用一个样本 $a_t$ 来近似期望，把策略梯度近似成随机梯度 $\mathbf{g}(a_t)$。（这是蒙特卡洛。）
+  \item 第二次，把动作价值 $Q_\pi(s_t,a_t)$ 近似成观测到的回报 $u_t$。（这又是一次蒙特卡洛，我们一共用了两次蒙特卡洛。）
+  \item 第三次，把状态价值 $V_\pi(s)$ 做函数近似，变成价值网络 $v(s;\mathbf{w})$。
+\end{enumerate}
+\end{tcolorbox}
+
+我们再把对策略梯度做的近似从头到尾看一遍。最上面这个公式是策略梯度，公式中有期望，我们用蒙特卡洛来近似期望，得到了随机梯度，叫做 $\mathbf{g}(a_t)$，这里的小 $a_t$ 是根据策略网络做随机抽样得到的。但是随机梯度里面的 $Q_\pi$ 和 $V_\pi$ 仍然是未知的，我们还要对它们做近似：把 $Q_\pi$ 近似成观测到的回报小 $u_t$，道理是 $Q_\pi$ 等于回报大 $U_t$ 的期望，用小 $u_t$ 近似 $Q_\pi$，其实也是用蒙特卡洛来近似期望；还要把 $V_\pi$ 近似成价值网络 $v$，我们要用观测到的奖励来训练这个价值网络。这一整套流程可以写成下面这个从上往下的近似链条：
+\begin{align}
+\frac{\partial V_\pi(s_t)}{\partial \theta}
+&=
+\E_{A_t\sim\pi}\!\left[
+\frac{\partial \ln \pi(A_t\mid s_t;\theta)}{\partial \theta}
+\cdot\big(Q_\pi(s_t,A_t) - V_\pi(s_t)\big)
+\right] \\[4pt]
+\Longrightarrow\quad
+\mathbf{g}(a_t)
+&=
+\frac{\partial \ln \pi(a_t\mid s_t;\theta)}{\partial \theta}
+\cdot\big(Q_\pi(s_t,a_t) - V_\pi(s_t)\big) \\[4pt]
+\Longrightarrow\quad
+\mathbf{g}(a_t)
+&\approx
+\frac{\partial \ln \pi(a_t\mid s_t;\theta)}{\partial \theta}
+\cdot\big(u_t - v(s_t;\mathbf{w})\big).
+\end{align}
+
+到这里我们就明白了：要真正把策略梯度算出来，我们需要两个神经网络，一个策略网络，一个价值网络。策略网络是用来控制 agent 的；价值网络起的是辅助作用，它作为 baseline，帮助训练策略网络。
+
+\subsection{策略网络与价值网络}
+
+接下来我们就来搭建这两个神经网络。这节课的目标是用 REINFORCE 算法训练策略网络。
+
+我们先来搭一个策略网络 $\pi(a\mid s;\theta)$，它是对策略函数 $\pi(a\mid s)$ 的近似。神经网络的输入是状态 $s$，先用一些卷积层从状态中提取特征，得到一个特征向量；再用一些全连接层，把这个特征向量映射到一个向量；如果有三个动作，这个向量的大小就是 $3\times 1$；最后用一个 softmax 激活函数，最终的输出是一个概率分布，它的每个元素都是正数，而且相加等于 $1$。这个输出向量的三个元素，分别对应三个动作的概率，比如向左的概率是 $0.2$，向右是 $0.1$，向上是 $0.7$。
+
+\begin{center}
+\begin{tikzpicture}[
+  box/.style={draw,rounded corners=2pt,fill=gray!12,minimum width=1.5cm,minimum height=0.7cm,font=\ttfamily\small},
+  feat/.style={draw,fill=green!45!black,minimum width=0.16cm,minimum height=1.0cm},
+  vio/.style={draw,fill=violet!70,minimum width=0.16cm,minimum height=0.9cm},
+  red/.style={draw,fill=red!80!black,minimum width=0.16cm,minimum height=0.9cm},
+  >=Latex]
+  \node[draw,fill=blue!8,minimum width=1.5cm,minimum height=1.0cm] (s) {\small state $s$};
+  \node[box,right=0.7cm of s] (conv) {Conv};
+  \node[feat,right=0.6cm of conv] (f) {};
+  \node[box,right=0.6cm of f] (dense) {Dense};
+  \node[vio,right=0.6cm of dense] (v) {};
+  \node[box,right=0.5cm of v] (sm) {Softmax};
+  \node[red,right=0.6cm of sm] (o) {};
+  \draw[->] (s) -- (conv);
+  \draw[->] (conv) -- (f);
+  \draw[->] (f) -- (dense);
+  \draw[->] (dense) -- (v);
+  \draw[->] (v) -- (sm);
+  \draw[->] (sm) -- (o);
+  \node[right=0.2cm of o,font=\small,align=left] {``left'', 0.2\\ ``right'', 0.1\\ ``up'', 0.7};
+  \node[below=0.1cm of f,font=\small\ttfamily,green!45!black] {feature};
+\end{tikzpicture}
+\end{center}
+
+这是价值网络 $v$ 的结构。价值网络的输入也是状态 $s$，然后同样用卷积层提取特征，最后用一些全连接层，把特征映射到一个实数，这个实数就是价值网络的输出 $v(s;\mathbf{w})$，它被用作 baseline。
+
+\begin{center}
+\begin{tikzpicture}[
+  box/.style={draw,rounded corners=2pt,fill=gray!12,minimum width=1.5cm,minimum height=0.7cm,font=\ttfamily\small},
+  feat/.style={draw,fill=green!45!black,minimum width=0.16cm,minimum height=1.0cm},
+  blue/.style={draw,fill=blue!80!black,minimum width=0.24cm,minimum height=0.24cm},
+  >=Latex]
+  \node[draw,fill=blue!8,minimum width=1.5cm,minimum height=1.0cm] (s) {\small state $s$};
+  \node[box,right=0.7cm of s] (conv) {Conv};
+  \node[feat,right=0.6cm of conv] (f) {};
+  \node[box,right=0.6cm of f] (dense) {Dense};
+  \node[blue,right=0.9cm of dense] (o) {};
+  \draw[->] (s) -- (conv);
+  \draw[->] (conv) -- (f);
+  \draw[->] (f) -- (dense);
+  \draw[->] (dense) -- (o);
+  \node[below=0.15cm of o,font=\small] {$v(s;\mathbf{w})$};
+  \node[below=0.1cm of f,font=\small\ttfamily,green!45!black] {feature};
+\end{tikzpicture}
+\end{center}
+
+现在你会发现一个很自然的事情：这两个神经网络的输入是相同的，都是状态 $s$；而且它们也都是先用卷积层来提取特征。所以显然，我们可以让这两个神经网络共享卷积层。也就是说，策略网络和价值网络用相同的卷积层来提取特征，共享这一部分卷积层的参数；然后用一些全连接层（Dense1）来计算概率分布，经过 softmax 得到策略网络 $\pi(a\mid s;\theta)$ 的输出，也就是那个红色向量；再用另外一些不同的全连接层（Dense2）算出一个实数，作为价值网络 $v(s;\mathbf{w})$ 的输出。这就是所谓的参数共享（Parameter Sharing）。
+
+\begin{center}
+\begin{tikzpicture}[
+  box/.style={draw,rounded corners=2pt,fill=gray!12,minimum width=1.4cm,minimum height=0.7cm,font=\ttfamily\small},
+  feat/.style={draw,fill=green!45!black,minimum width=0.16cm,minimum height=1.0cm},
+  vio/.style={draw,fill=violet!70,minimum width=0.16cm,minimum height=0.9cm},
+  red/.style={draw,fill=red!80!black,minimum width=0.16cm,minimum height=0.9cm},
+  blue/.style={draw,fill=blue!80!black,minimum width=0.24cm,minimum height=0.24cm},
+  >=Latex]
+  \node[draw,fill=blue!8,minimum width=1.4cm,minimum height=1.0cm] (s) {\small state $s$};
+  \node[box,right=0.7cm of s] (conv) {Conv};
+  \node[feat,right=0.6cm of conv] (f) {};
+  \node[box,above right=0.3cm and 0.7cm of f] (d1) {Dense1};
+  \node[vio,right=0.5cm of d1] (v) {};
+  \node[box,right=0.4cm of v] (sm) {Softmax};
+  \node[red,right=0.5cm of sm] (op) {};
+  \node[box,below right=0.3cm and 0.7cm of f] (d2) {Dense2};
+  \node[blue,right=0.8cm of d2] (ov) {};
+  \draw[->] (s) -- (conv);
+  \draw[->] (conv) -- (f);
+  \draw[->] (f) -- (d1);
+  \draw[->] (d1) -- (v);
+  \draw[->] (v) -- (sm);
+  \draw[->] (sm) -- (op);
+  \draw[->] (f) -- (d2);
+  \draw[->] (d2) -- (ov);
+  \node[right=0.15cm of op,font=\small] {$\pi(a\mid s;\theta)$};
+  \node[right=0.15cm of ov,font=\small] {$v(s;\mathbf{w})$};
+  \node[below=0.08cm of f,font=\small\ttfamily,green!45!black] {feature};
+\end{tikzpicture}
+\end{center}
+
+\subsection{训练两个神经网络}
+
+搭好网络之后，接下来我们要训练这两个神经网络：用 REINFORCE 算法训练策略网络，用回归的方法训练价值网络。
+
+\paragraph{更新策略网络。}这是我们之前近似出来的策略梯度，其中的价值网络 $v(s_t;\mathbf{w})$ 就是 baseline：
+\begin{equation}
+\frac{\partial V_\pi(s_t)}{\partial \theta}
+\;\approx\;
+\frac{\partial \ln \pi(a_t\mid s_t;\theta)}{\partial \theta}
+\cdot\Big(u_t - v(s_t;\mathbf{w})\Big).
+\end{equation}
+有了策略梯度，我们就可以做梯度上升来更新策略网络：
+\begin{equation}
+\theta \;\leftarrow\; \theta + \beta\cdot
+\frac{\partial \ln \pi(a_t\mid s_t;\theta)}{\partial \theta}
+\cdot\Big(u_t - v(s_t;\mathbf{w})\Big).
+\end{equation}
+其中这一项是近似的策略梯度，前面的 $\beta$ 是学习率，是一个需要调的超参数。这样做梯度上升，就能让策略网络越来越好。为了写起来方便，我把括号里 $u_t$ 减 $v(s_t;\mathbf{w})$ 这一项取个相反数，记作 $-\delta_t$，也就是说
+\begin{equation}
+\delta_t \;=\; v(s_t;\mathbf{w}) - u_t.
+\end{equation}
+它是价值网络的预测与真实观测到的回报之间的差。我们稍后训练价值网络的时候，也会用到这个 $\delta_t$。用刚才定义的符号 $\delta_t$，梯度上升就可以等价地写成下面这种形式：
+\begin{equation}
+\theta \;\leftarrow\; \theta - \beta\cdot \delta_t \cdot
+\frac{\partial \ln \pi(a_t\mid s_t;\theta)}{\partial \theta}.
+\end{equation}
+
+\paragraph{更新价值网络。}更新价值网络 $v$ 的方法很简单，就是让 $v$ 去拟合回报小 $u_t$。我们回忆一下，状态价值 $V_\pi$ 是对回报大 $U_t$ 的期望：
+\begin{equation}
+v(s_t;\mathbf{w}) \;\approx\; V_\pi(s_t) \;=\; \E\!\left[\,U_t \mid s_t\,\right].
+\end{equation}
+训练价值网络 $v$ 的目标，就是让它去接近状态价值 $V_\pi$，也就是接近回报大 $U_t$ 的期望。既然想让 $v$ 接近大 $U_t$ 的期望，我们就可以用观测到的奖励算出来的小 $u_t$ 去拟合 $v$。这里的预测误差就是 $\delta_t$，它等于价值网络 $v$ 的预测减去回报小 $u_t$：
+\begin{equation}
+\delta_t \;=\; v(s_t;\mathbf{w}) - u_t.
+\end{equation}
+我们想让价值网络 $v$ 去拟合小 $u_t$，所以我们希望 $\delta_t$ 越小越好。于是把 $\delta_t$ 的平方作为损失函数，然后做梯度下降来减小损失函数。对 $\tfrac{1}{2}\delta_t^2$ 关于参数 $\mathbf{w}$ 求导，得到下面这个公式，这就是梯度：
+\begin{equation}
+\frac{\partial\, \delta_t^2/2}{\partial \mathbf{w}}
+\;=\;
+\delta_t \cdot \frac{\partial\, v(s_t;\mathbf{w})}{\partial \mathbf{w}}.
+\end{equation}
+然后做梯度下降来更新参数 $\mathbf{w}$：
+\begin{equation}
+\mathbf{w} \;\leftarrow\; \mathbf{w} - \alpha\cdot \delta_t \cdot
+\frac{\partial\, v(s_t;\mathbf{w})}{\partial \mathbf{w}}.
+\end{equation}
+这里的 $\alpha$ 是学习率，前面这一项是刚刚算出来的梯度。这样更新参数 $\mathbf{w}$，可以让 $\delta_t$ 的平方变小，也就是让价值网络 $v$ 的预测更接近 $u_t$。价值网络就是这样训练出来的。
+
+\subsection{算法总结}
+
+最后我来概括一下整个算法。每次我们打一局游戏，一直玩到结束为止，观测到一条完整的轨迹：
+\[
+s_1,\,a_1,\,r_1,\,s_2,\,a_2,\,r_2,\,\cdots,\,s_n,\,a_n,\,r_n.
+\]
+然后用观测到的奖励 $r$ 来计算回报 $u_t$，$u_t$ 是奖励的加权和；同时算出价值网络 $v$ 与回报 $u_t$ 之间的差，记作 $\delta_t$，它是预测误差：
+\begin{equation}
+u_t \;=\; \sum_{i=t}^{n} \gamma^{\,i-t}\cdot r_i,
+\qquad
+\delta_t \;=\; v(s_t;\mathbf{w}) - u_t.
+\end{equation}
+接着用策略梯度来更新策略网络：
+\begin{equation}
+\theta \;\leftarrow\; \theta - \beta\cdot \delta_t \cdot
+\frac{\partial \ln \pi(a_t\mid s_t;\theta)}{\partial \theta}.
+\end{equation}
+这一项是负的策略梯度，前面的 $\beta$ 是学习率，这样更新参数 $\theta$，可以让策略网络变得更好。最后做梯度下降，更新价值网络的参数 $\mathbf{w}$：
+\begin{equation}
+\mathbf{w} \;\leftarrow\; \mathbf{w} - \alpha\cdot \delta_t \cdot
+\frac{\partial\, v(s_t;\mathbf{w})}{\partial \mathbf{w}}.
+\end{equation}
+这样可以让价值网络 $v$ 去拟合观测到的回报 $u_t$，让 $v$ 更接近真正的状态价值。
+
+这里有一点要特别说明：上面这一次更新，只用到了 $t$ 时刻之后的观测——我们把 $t$ 时刻之后的奖励加权求和，作为回报小 $u_t$。而实际上，每玩一局游戏，agent 可以观测到从初始时刻到结束时刻所有 $n$ 组状态、动作、奖励，于是我们其实可以算出 $n$ 个回报 $u$，从 $u_1$ 一直到 $u_n$。我们可以拿所有这些回报来更新策略网络和价值网络。也就是说，对于每一个 $t$，从 $t=1$ 一直到 $t=n$，都重复一遍上面这段更新程序。如果轨迹的长度是 $n$，那么我们就对这两个神经网络做 $n$ 轮更新。
+
+\begin{tcolorbox}[colback=red!3,colframe=red!55!black,title=\textbf{Summary of Algorithm（对 $t=1,\cdots,n$ 重复）}]
+\begin{enumerate}[leftmargin=1.6em,itemsep=3pt]
+  \item 打一局游戏到结束，观测轨迹 $s_1,a_1,r_1,\,\cdots,\,s_n,a_n,r_n$。
+  \item 计算 $u_t=\sum_{i=t}^{n}\gamma^{\,i-t} r_i$，以及 $\delta_t = v(s_t;\mathbf{w}) - u_t$。
+  \item 更新策略网络：$\theta \leftarrow \theta - \beta\,\delta_t\,\dfrac{\partial \ln \pi(a_t\mid s_t;\theta)}{\partial \theta}$。
+  \item 更新价值网络：$\mathbf{w} \leftarrow \mathbf{w} - \alpha\,\delta_t\,\dfrac{\partial\, v(s_t;\mathbf{w})}{\partial \mathbf{w}}$。
+\end{enumerate}
+\end{tcolorbox}
+
+这节课我们就学习了 REINFORCE with Baseline，它是一种策略梯度方法。下节课我们学习 Advantage Actor-Critic，它是一种和它很类似的策略梯度方法。这节课就讲到这里，感谢大家观看。
+
+
+\clearpage
+
+
+% ===== sec_ws3_a2c =====
+
+\begin{quote}
+\small\itshape 大家好，我是王树森。我们继续研究策略梯度中的 baseline。第一节课我们推导了 baseline 的性质，
+第二节课我们把 baseline 用在了 REINFORCE 算法上，得到 REINFORCE with baseline；
+这节课我们把 baseline 用到 actor-critic 上，得到的方法叫做 advantage actor-critic，缩写是 A2C。
+这节课先用三分钟把 A2C 的模型和训练讲清楚，然后剩下的时间全部用来做数学推导——
+如果你对数学不感兴趣，看完前面三分钟的部分就可以了。
+\end{quote}
+
+\section{Advantage Actor-Critic（A2C）}
+
+\subsection{Actor 与 Critic：两个神经网络}
+
+跟上节课讲的 REINFORCE with baseline 一样，这节课的 actor-critic 方法也有两个神经网络：一个策略网络 $\pi$，
+一个价值网络 $v$。
+
+策略网络被称作 \textbf{actor}，它控制 agent 做运动。我们把策略网络记作 $\pi(a\mid s;\boldsymbol\theta)$，
+这里的 $\boldsymbol\theta$ 是神经网络的参数。策略网络是对策略函数 $\pi(a\mid s)$ 的近似，它可以计算动作的概率分布，
+从而控制 agent 做决策。
+
+价值网络不控制 agent，它只是用来评价状态的好坏，所以它被称作 \textbf{critic}。我们把价值网络记作 $v(s;\mathbf{w})$，
+$\mathbf{w}$ 是它的参数。价值网络是对状态价值函数 $V_\pi(s)$ 的近似，它可以评价当前这个状态 $s$ 是好还是坏。
+
+这里我要提醒你注意一下：这跟我以前介绍的 actor-critic 不一样。以前我用的是动作价值 $Q$，
+而这里我用的是状态价值 $V$。动作价值 $Q$ 依赖于状态 $s$ 和动作 $a$，而状态价值 $V$ 只依赖于状态 $s$，不依赖于动作 $a$，
+所以 $V$ 比 $Q$ 更好训练。这是这节课跟以前那个 actor-critic 最主要的区别，你一定要记住：这里的 critic 是状态价值网络，
+它只看状态，不看动作。也正因为如此，后面的推导才会跟以前那节课不太一样。
+
+这两个神经网络的实现跟上节课讲的一样，我再重复一遍。策略网络和价值网络的输入都是状态 $s$，比如在超级玛丽的游戏里，
+状态就是当前屏幕上的画面，所以可以用相同的卷积层来提取特征，两个神经网络共享这些卷积层的参数。提取出特征向量之后，
+用一些全连接层（Dense1）来算一个概率分布，再经过 softmax 激活函数，得到的这个红色向量就是策略网络 $\pi$ 的输出，
+agent 做的动作就是从这个概率分布中随机抽样出来的；另外再用一些不同的全连接层（Dense2）来算一个实数，
+作为价值网络 $v$ 的输出，它可以评价当前状态的好坏。两个神经网络的结构跟上节课用的完全一样。
+
+\begin{center}
+\begin{tikzpicture}[node distance=0.9cm and 1.1cm,>=Stealth,every node/.style={font=\small}]
+  \node[draw,minimum width=1.7cm,minimum height=1.0cm] (img) {state $s$};
+  \node[draw,right=of img] (conv) {Conv};
+  \node[right=0.9cm of conv] (feat) {feature};
+  \node[draw,above right=0.4cm and 1.1cm of feat] (d1) {Dense1};
+  \node[draw,below right=0.4cm and 1.1cm of feat] (d2) {Dense2};
+  \node[draw,right=of d1] (sm) {softmax};
+  \node[right=1.0cm of sm] (pi) {$\pi(a\mid s;\boldsymbol\theta)$};
+  \node[right=1.0cm of d2] (v) {$v(s;\mathbf{w})$};
+  \draw[->] (img)--(conv);
+  \draw[->] (conv)--(feat);
+  \draw[->] (feat.east)--(d1.west);
+  \draw[->] (feat.east)--(d2.west);
+  \draw[->] (d1)--(sm); \draw[->] (sm)--(pi);
+  \draw[->] (d2)--(v);
+\end{tikzpicture}
+\\[2pt]
+{\small 策略网络（actor）与价值网络（critic）共享卷积层，各自用不同的全连接层输出 $\pi$ 与 $v$。}
+\end{center}
+
+\subsection{A2C 的训练：三分钟速览}
+
+前面搭好了两个网络，区别就在于怎么样训练它们。advantage actor-critic 的训练是这样做的。
+
+每一轮，我们观测到一个 transition $(s_t,a_t,r_t,s_{t+1})$。然后计算 TD target，把它记作 $y_t$：
+\[
+y_t \;=\; r_t + \gamma\cdot v(s_{t+1};\mathbf{w}).
+\]
+它由两部分组成：一部分是真实观测到的奖励 $r_t$，另一部分是价值网络 $v$ 对 $t+1$ 时刻状态价值的估计。
+然后计算 TD error，记作 $\delta_t$，它等于价值网络 $v$ 的预测与 TD target 两者的差别：
+\[
+\delta_t \;=\; v(s_t;\mathbf{w}) - y_t .
+\]
+
+接下来用近似策略梯度来更新策略网络的参数 $\boldsymbol\theta$。下面圈出来的这一项是负策略梯度的近似，
+它等于 $\delta_t$ 乘以 $\ln\pi$ 关于 $\boldsymbol\theta$ 的导数：
+\[
+\boldsymbol\theta \;\leftarrow\; \boldsymbol\theta - \beta\cdot\delta_t\cdot
+\frac{\partial\ln\pi(a_t\mid s_t;\boldsymbol\theta)}{\partial\boldsymbol\theta}.
+\]
+这样做梯度上升更新 $\boldsymbol\theta$，可以让策略网络变得更好。
+
+最后一步是做梯度下降，更新价值网络的参数 $\mathbf{w}$。圈出来的这一项是 $\delta_t^2$ 关于 $\mathbf{w}$ 的梯度，
+做梯度下降可以让 $\delta_t$ 减小，也就是让价值网络的预测更接近 TD target：
+\[
+\mathbf{w} \;\leftarrow\; \mathbf{w} - \alpha\cdot\delta_t\cdot
+\frac{\partial v(s_t;\mathbf{w})}{\partial\mathbf{w}}.
+\]
+
+这三步合在一起就是 A2C 的一轮更新：观测一个 transition，算出 TD target $y_t$ 和 TD error $\delta_t$，
+再分别用 $\delta_t$ 去更新策略网络和价值网络。注意更新策略网络用的是梯度上升（前面带加号，目标是让策略变好），
+更新价值网络用的是梯度下降（前面带减号，目标是让预测误差变小），两者方向相反，这一点不要搞混。
+
+advantage actor-critic 就是这么简单，我用三分钟就讲清楚了。论文和博客里通常也只讲这么多。然而真正的难点在于：
+这些公式是怎么来的？为什么用 $\delta_t$ 更新策略网络就能让策略变好？为什么 $y_t$ 可以当作价值网络的 target？
+这节课剩下的内容就是算法的数学推导，把这些公式一步一步推出来。如果你对数学不感兴趣，就没必要往下看了。
+
+\subsection{接下来要做的三件事}
+
+这节课剩下的内容分三部分。第一，推导动作价值和状态价值的一些理论性质，并利用这些性质对价值函数做蒙特卡洛近似——
+训练策略网络和价值网络都要用到这些性质。第二，对策略梯度做近似，得出训练策略网络的算法。
+第三，推导 TD 算法，用来训练价值网络 $v$。
+
+\begin{tcolorbox}[colback=gray!4,colframe=black!55,title=\textbf{Outline}]
+\begin{enumerate}[leftmargin=2.2em,itemsep=2pt]
+  \item Value functions and Monte Carlo approximations（价值函数与蒙特卡洛近似）。
+  \item Updating policy network（更新策略网络）。
+  \item Updating value network（更新价值网络）。
+\end{enumerate}
+\end{tcolorbox}
+
+\subsection{价值函数的性质}
+
+为了训练神经网络，我们需要价值函数的一些性质。我们现在开始做数学推导，证明这些性质。
+
+我们上节课学过折扣回报和价值函数，这里再过一遍。折扣回报 $U_t$ 是从 $t$ 时刻开始所有奖励的加权求和：
+\[
+U_t \;=\; R_t + \gamma\cdot R_{t+1} + \gamma^2\cdot R_{t+2} + \gamma^3\cdot R_{t+3} + \cdots
+\]
+动作价值函数 $Q_\pi$ 是 $U_t$ 的期望，这个期望消掉了未来所有的状态和动作，所以 $Q_\pi$ 只依赖于当前状态 $s_t$ 和动作 $a_t$：
+\[
+Q_\pi(s_t,a_t) \;=\; \E\bigl[\,U_t \mid s_t,a_t\,\bigr].
+\]
+状态价值函数 $V_\pi$ 是动作价值 $Q_\pi$ 的期望，它进一步消掉了当前动作 $a_t$，所以只依赖于当前状态 $s_t$：
+\[
+V_\pi(s_t) \;=\; \E_{A_t}\bigl[\,Q_\pi(s_t,A_t) \mid s_t\,\bigr].
+\]
+
+\subsubsection*{动作价值函数的性质（定理一）}
+
+我在讲解 TD 算法的时候推导过这个公式，现在直接拿来用。$t$ 时刻的动作价值 $Q_\pi(s_t,a_t)$ 可以写成期望的形式，
+期望里面是奖励 $R_t$ 加上 $\gamma$ 乘以 $t+1$ 时刻的动作价值。其中的随机性来自 $t+1$ 时刻的状态 $S_{t+1}$ 和动作 $A_{t+1}$，
+期望就是对 $S_{t+1}$ 和 $A_{t+1}$ 求的，把这两个变量给消掉：
+\begin{tcolorbox}[colback=gray!8,colframe=gray!8,boxrule=0pt]
+\textbf{Identity：}\quad
+$Q_\pi(s_t,a_t) \;=\; \E_{S_{t+1},A_{t+1}}\bigl[\,R_t + \gamma\cdot Q_\pi(S_{t+1},A_{t+1})\,\bigr].$
+\end{tcolorbox}
+
+我们来看一下公式里的期望，它是对 $S_{t+1}$ 和 $A_{t+1}$ 求的。我们把对 $A_{t+1}$ 的期望推到中括号里面去：
+括号里第一项 $R_t$ 跟 $A_{t+1}$ 无关，第二项 $Q_\pi$ 跟 $A_{t+1}$ 有关，所以只要对 $Q_\pi$ 关于 $A_{t+1}$ 求期望就行。
+于是得到下面的公式：
+\[
+Q_\pi(s_t,a_t) \;=\; \E_{S_{t+1}}\Bigl[\,R_t + \gamma\cdot
+\underbrace{\E_{A_{t+1}}\bigl[\,Q_\pi(S_{t+1},A_{t+1})\,\bigr]}_{\text{对 }A_{t+1}\text{ 求期望}}\,\Bigr].
+\]
+圈出来的这一项是 $Q_\pi$ 关于 $A_{t+1}$ 的期望。根据定义，动作价值 $Q_\pi$ 关于动作的期望就是状态价值 $V_\pi$，
+所以圈出的这一项就等于状态价值 $V_\pi(S_{t+1})$，它不依赖于动作 $A_{t+1}$，只依赖于状态 $S_{t+1}$。
+把上面圈出来的期望替换成 $V_\pi(S_{t+1})$，我们就完成了推导，得到定理一：
+
+\begin{tcolorbox}[colback=blue!4,colframe=blue!40,title=\textbf{定理一（动作价值的性质）}]
+\[
+Q_\pi(s_t,a_t) \;=\; \E_{S_{t+1}}\bigl[\,R_t + \gamma\cdot V_\pi(S_{t+1})\,\bigr].
+\]
+\end{tcolorbox}
+
+定理一把 $Q_\pi$ 写成了期望的形式，期望是对下一个状态 $S_{t+1}$ 求的，期望里面是奖励 $R_t$ 加上 $\gamma$ 乘以 $V_\pi$。
+
+\subsubsection*{状态价值函数的性质（定理二）}
+
+我们已经把动作价值 $Q_\pi$ 写成了期望的形式，下面用它来推导状态价值 $V_\pi$ 的性质。我们再用一下状态价值的定义：
+根据状态价值函数 $V_\pi$ 的定义，它等于动作价值函数 $Q_\pi$ 的期望，这个期望消掉了当前动作 $A_t$：
+\[
+V_\pi(s_t) \;=\; \E_{A_t}\bigl[\,Q_\pi(s_t,A_t)\,\bigr].
+\]
+期望里面有一个 $Q_\pi$，我们把它用刚才推出的定理一给替换掉，也就是把 $Q_\pi(s_t,A_t)$ 替换成
+$R_t + \gamma\cdot V_\pi(S_{t+1})$ 再关于 $S_{t+1}$ 求期望，于是得到这个期望套期望：
+\[
+V_\pi(s_t) \;=\; \E_{A_t}\Bigl[\,\E_{S_{t+1}}\bigl[\,R_t + \gamma\cdot V_\pi(S_{t+1})\,\bigr]\,\Bigr].
+\]
+这里的两个期望分别是对当前动作 $A_t$ 和下一个状态 $S_{t+1}$ 求的，当前状态 $s_t$ 被当作已知的。
+把两个期望合并起来，我们就证明出了定理二：
+
+\begin{tcolorbox}[colback=blue!4,colframe=blue!40,title=\textbf{定理二（状态价值的性质）}]
+\[
+V_\pi(s_t) \;=\; \E_{A_t,\,S_{t+1}}\bigl[\,R_t + \gamma\cdot V_\pi(S_{t+1})\,\bigr].
+\]
+\end{tcolorbox}
+
+定理二把当前时刻的状态价值 $V_\pi(s_t)$ 表示成了 $R_t$ 和下一时刻状态价值 $V_\pi(S_{t+1})$ 的期望。
+
+\subsection{蒙特卡洛近似}
+
+刚才我们推导出两个定理，它们分别把动作价值 $Q_\pi$ 和状态价值 $V_\pi$ 表示成了期望的形式。
+advantage actor-critic 方法要用到这两个期望，但是直接求期望不容易，于是我们用蒙特卡洛来近似期望。
+
+\subsubsection*{对动作价值的蒙特卡洛近似}
+
+这是我们刚刚推导出的定理一，它把 $Q_\pi$ 表示成期望的形式。我们要对这个期望做蒙特卡洛近似。
+假设我们观测到一个 transition $(s_t,a_t,r_t,s_{t+1})$，就利用它来对期望做近似：拿观测到的奖励小 $r_t$
+来近似大 $R_t$ 的期望，拿观测到的状态 $s_{t+1}$ 处的 $V_\pi(s_{t+1})$ 来近似 $V_\pi(S_{t+1})$ 的期望。
+这样就得到一个无偏估计：
+\begin{tcolorbox}[colback=green!4,colframe=green!35,boxrule=0.6pt]
+\[
+Q_\pi(s_t,a_t) \;\approx\; r_t + \gamma\cdot V_\pi(s_{t+1}).
+\]
+\end{tcolorbox}
+稍后我们要用这个公式来近似策略梯度，advantage actor-critic 方法的关键就在于这个公式。
+
+\subsubsection*{对状态价值的蒙特卡洛近似}
+
+这是我们之前推导出的定理二，它把状态价值 $V_\pi(s_t)$ 表示成期望的形式。同样的道理，求这个期望不容易，
+所以我们还是用蒙特卡洛来近似期望。还是需要一个 transition，也就是这个四元组 $(s_t,a_t,r_t,s_{t+1})$，
+利用它来对期望做近似：把期望近似成观测到的小 $r_t$ 加上 $\gamma$ 乘以 $V_\pi(s_{t+1})$：
+\begin{tcolorbox}[colback=green!4,colframe=green!35,boxrule=0.6pt]
+\[
+V_\pi(s_t) \;\approx\; r_t + \gamma\cdot V_\pi(s_{t+1}).
+\]
+\end{tcolorbox}
+这就是 $V_\pi$ 的蒙特卡洛近似。稍后我们用 TD 算法训练价值网络 $v$，TD target 就是从这个公式来的。
+
+把两个近似公式放在一起对照一下：上面的公式把动作价值 $Q_\pi$ 近似成奖励 $r_t$ 加状态价值 $V_\pi(s_{t+1})$，
+训练策略网络 $\pi$ 要用到这个公式；下面的公式把状态价值 $V_\pi$ 近似成奖励加状态价值，训练价值网络 $v$ 会用到这个公式：
+\begin{align}
+Q_\pi(s_t,a_t) &\;\approx\; r_t + \gamma\cdot V_\pi(s_{t+1}), \tag{用于策略网络}\\
+V_\pi(s_t) &\;\approx\; r_t + \gamma\cdot V_\pi(s_{t+1}). \tag{用于价值网络}
+\end{align}
+
+\subsection{更新策略网络}
+
+我们来推导训练策略网络的算法。算法基于带 baseline 的策略梯度，这是第一节课我们推导出的公式。
+$\mathbf{g}(a_t)$ 是策略梯度的蒙特卡洛近似，其实是一个随机梯度，这里的动作 $a_t$ 是做随机抽样得到的：
+\begin{tcolorbox}[colback=gray!8,colframe=gray!8,boxrule=0pt]
+\textbf{Stochastic policy gradient：}\quad
+$\displaystyle
+\mathbf{g}(a_t) \;=\; \frac{\partial\ln\pi(a_t\mid s_t;\boldsymbol\theta)}{\partial\boldsymbol\theta}\cdot
+\bigl(\,\underbrace{Q_\pi(s_t,a_t)-V_\pi(s_t)}_{\text{advantage function}}\,\bigr).
+$
+\end{tcolorbox}
+其中 $Q_\pi(s_t,a_t)-V_\pi(s_t)$ 被称作 \textbf{advantage function 优势函数}。我在讲 dueling network 的课上介绍过它，
+这也就是为什么最终推导出的方法叫做 advantage actor-critic——advantage 这个名字就是从优势函数来的。
+
+问题是，我们不知道公式里的 $Q_\pi$ 和 $V_\pi$，所以还无法直接算出这个随机梯度，必须对它们做近似。
+在前面我们已经推导出了 $Q_\pi$ 的蒙特卡洛近似：$Q_\pi(s_t,a_t)$ 可以近似成奖励 $r_t$ 加上 $\gamma$ 乘以状态价值 $V_\pi(s_{t+1})$。
+我们把 $Q_\pi$ 给替换掉，得到：
+\[
+\mathbf{g}(a_t) \;\approx\; \frac{\partial\ln\pi(a_t\mid s_t;\boldsymbol\theta)}{\partial\boldsymbol\theta}\cdot
+\bigl(\,r_t + \gamma\cdot V_\pi(s_{t+1}) - V_\pi(s_t)\,\bigr).
+\]
+现在随机梯度里面已经没有动作价值 $Q_\pi$ 了，只剩下状态价值 $V_\pi$。然而我们也不知道 $V_\pi$ 是什么，
+所以要对 $V_\pi$ 做函数近似：拿我们之前定义的价值网络 $v(s;\mathbf{w})$ 来近似 $V_\pi$，把公式中的 $V_\pi$ 都替换成价值网络：
+\begin{tcolorbox}[colback=green!4,colframe=green!35,boxrule=0.6pt]
+\[
+\mathbf{g}(a_t) \;\approx\; \frac{\partial\ln\pi(a_t\mid s_t;\boldsymbol\theta)}{\partial\boldsymbol\theta}\cdot
+\bigl(\,r_t + \gamma\cdot v(s_{t+1};\mathbf{w}) - v(s_t;\mathbf{w})\,\bigr).
+\]
+\end{tcolorbox}
+现在这个公式里只有价值网络小 $v$，既没有动作价值函数 $Q_\pi$，也没有状态价值函数 $V_\pi$，
+我们就可以拿这个公式来更新策略网络 $\pi$ 了。
+
+看一下这一项 $r_t + \gamma\cdot v(s_{t+1};\mathbf{w})$，我们把它记作 $y_t$，它其实就是 TD target，
+稍后更新价值网络的时候也要用到它。
+
+我们已经算出了近似策略梯度，现在拿它来做梯度上升，更新策略网络。这里 $\beta$ 是学习率，是个超参数，需要调参：
+\begin{tcolorbox}[colback=gray!8,colframe=gray!8,boxrule=0pt]
+\textbf{Policy gradient ascent：}\quad
+$\displaystyle
+\boldsymbol\theta \;\leftarrow\; \boldsymbol\theta + \beta\cdot
+\frac{\partial\ln\pi(a_t\mid s_t;\boldsymbol\theta)}{\partial\boldsymbol\theta}\cdot
+\bigl(\,y_t - v(s_t;\mathbf{w})\,\bigr).
+$
+\end{tcolorbox}
+由于梯度是价值函数 $V$ 关于 $\boldsymbol\theta$ 的导数，这样做梯度上升更新 $\boldsymbol\theta$，可以让策略变得越来越好。
+
+\subsection{更新价值网络}
+
+刚才我们用近似策略梯度更新了策略网络 $\pi$，接下来我们用 TD 算法更新价值网络 $v$。训练价值网络当然是用 TD 算法。
+我们先来推导 TD target。
+
+前面我们证明了这个公式，它是对状态价值的蒙特卡洛近似。左边是 $t$ 时刻的状态价值 $V_\pi(s_t)$，
+右边一部分是奖励 $r_t$，另一部分是 $t+1$ 时刻的状态价值 $V_\pi(s_{t+1})$：
+\[
+V_\pi(s_t) \;\approx\; r_t + \gamma\cdot V_\pi(s_{t+1}).
+\]
+我们对状态价值 $V_\pi$ 做函数近似，替换成价值网络：把 $t$ 时刻的状态价值 $V_\pi(s_t)$ 替换成 $v(s_t;\mathbf{w})$，
+把 $t+1$ 时刻的状态价值 $V_\pi(s_{t+1})$ 替换成 $v(s_{t+1};\mathbf{w})$。替换之后的结果是：
+\[
+v(s_t;\mathbf{w}) \;\approx\; \underbrace{r_t + \gamma\cdot v(s_{t+1};\mathbf{w})}_{\text{TD target }y_t}.
+\]
+左边是价值网络在 $t$ 时刻的预测 $v(s_t;\mathbf{w})$，右边一部分是奖励 $r_t$，另一部分是价值网络的预测。
+右边这部分我们把它叫做 TD target，也就是 $y_t$。$y_t$ 里面有一部分是基于真实观测到的奖励 $r_t$，
+所以 $y_t$ 比纯粹的估计更靠谱。TD 算法把 $y_t$ 看作常数，鼓励预测 $v(s_t;\mathbf{w})$ 去接近 $y_t$。
+
+\begin{tcolorbox}[colback=orange!6,colframe=orange!45,title=\textbf{TD learning}]
+鼓励价值网络的预测 $v(s_t;\mathbf{w})$ 去接近 TD target $y_t = r_t + \gamma\cdot v(s_{t+1};\mathbf{w})$。
+\end{tcolorbox}
+
+下面我们用 TD 算法来更新价值网络小 $v$。我们把价值网络的预测 $v(s_t;\mathbf{w})$ 与 TD target $y_t$ 之间的差
+叫做 TD error，用 $\delta_t$ 表示：
+\[
+\delta_t \;=\; v(s_t;\mathbf{w}) - y_t .
+\]
+我们希望 $\delta_t$ 越小越好，所以把 $\tfrac12\delta_t^2$ 作为损失，对它关于 $\mathbf{w}$ 求梯度，很容易算出来，
+这个梯度就等于 $\delta_t$ 乘以 $v$ 关于 $\mathbf{w}$ 的导数：
+\[
+\frac{\partial\bigl(\delta_t^2/2\bigr)}{\partial\mathbf{w}} \;=\; \delta_t\cdot\frac{\partial v(s_t;\mathbf{w})}{\partial\mathbf{w}}.
+\]
+最后做梯度下降来更新 $\mathbf{w}$，让 $\tfrac12\delta_t^2$ 减小。这里 $\alpha$ 是学习率，是个需要调的超参数：
+\begin{tcolorbox}[colback=gray!8,colframe=gray!8,boxrule=0pt]
+\textbf{Update value network（gradient descent）：}\quad
+$\displaystyle
+\mathbf{w} \;\leftarrow\; \mathbf{w} - \alpha\cdot\delta_t\cdot\frac{\partial v(s_t;\mathbf{w})}{\partial\mathbf{w}}.
+$
+\end{tcolorbox}
+这样做更新可以让价值网络的预测更接近 TD target $y_t$。
+
+\subsection{更多解释：critic 是怎么评价动作的}
+
+我已经讲完了 A2C 的模型和训练，并且做了完整的数学推导。最后我想再分析一下 A2C 的原理，给一些直观的解释。
+
+回顾一下这个近似策略梯度的公式，刚才我们就是拿它来更新策略网络的：
+\[
+\mathbf{g}(a_t) \;\approx\; \frac{\partial\ln\pi(a_t\mid s_t;\boldsymbol\theta)}{\partial\boldsymbol\theta}\cdot
+\bigl(\,r_t + \gamma\cdot v(s_{t+1};\mathbf{w}) - v(s_t;\mathbf{w})\,\bigr).
+\]
+公式里 $\pi$ 是策略网络，第一项 $\dfrac{\partial\ln\pi}{\partial\boldsymbol\theta}$ 是 $\ln\pi$ 关于参数 $\boldsymbol\theta$ 的梯度；
+圈出来的第二项 $\bigl(r_t + \gamma v(s_{t+1};\mathbf{w}) - v(s_t;\mathbf{w})\bigr)$ 是价值网络做出的判断，
+它评价动作 $a_t$ 的好坏，可以指导策略网络做改进，所以价值网络被称作 critic。
+
+你可能有疑问：这一项里面明明没有出现动作 $a_t$，那它怎么评价 $a_t$ 的好坏呢？我来解释一下，仔细看圈出的这两部分。
+
+先看后面这一项 $v(s_t;\mathbf{w})$，它是价值网络在 $t$ 时刻做出的预测：基于状态 $s_t$，它预测 $t$ 时刻的回报 $U_t$，
+它是对 $\E[U_t\mid s_t]$ 的近似。注意这是预测，在一局游戏结束之前，$U_t$ 是未知的。这一项可以评价状态 $s_t$ 的好坏，
+状态 $s_t$ 越好，这个值就越大。而且这一项是在执行动作 $a_t$ 之前做出的预测，所以它跟动作 $a_t$ 无关，独立于 $a_t$。
+
+再看前面这部分 $r_t + \gamma\cdot v(s_{t+1};\mathbf{w})$，它是价值网络在 $t+1$ 时刻对回报 $U_t$ 的预测：
+价值网络基于两个状态 $s_t$ 和 $s_{t+1}$ 来预测回报 $U_t$，它是对 $\E[U_t\mid s_t,s_{t+1}]$ 的近似。注意这还是预测，
+$t+1$ 时刻游戏还没有结束，$U_t$ 仍然是未知的。这一部分也是对状态 $s_t$ 好坏的评价，状态 $s_t$ 越好，这个值就越大。
+但它是在 $t+1$ 时刻做出的，所以它受动作 $a_t$ 的影响：动作 $a_t$ 越好，新状态 $s_{t+1}$ 就越好，这一部分的值就越大。
+
+所以这两部分有相同点：它们都是对回报 $U_t$ 的期望做的近似，都能评价 $t$ 时刻状态 $s_t$ 的好坏，$s_t$ 越好，两项都会越大。
+但它们两个也有区别：后面 $v(s_t;\mathbf{w})$ 这部分是在执行动作 $a_t$ 之前做出的预测，跟 $a_t$ 无关；
+前面 $r_t + \gamma v(s_{t+1};\mathbf{w})$ 这部分是在 $t+1$ 时刻做出的预测，受动作 $a_t$ 的影响。
+如果动作 $a_t$ 很好，前面的值就比后面的大，两者之差就是正的；反之如果 $a_t$ 不好，两者之差就是负的。
+所以两者的差可以反映出动作 $a_t$ 带来的优势，这个差就叫做 advantage 优势。
+
+再换个角度说：后面 $v(s_t;\mathbf{w})$ 这一项独立于 $a_t$，它其实就起到了 baseline 的作用；
+前面 $r_t + \gamma v(s_{t+1};\mathbf{w})$ 这一项依赖于 $a_t$。用前者去减后者，扣掉了那个跟动作无关的基准，
+剩下的正好是动作 $a_t$ 相对于平均水平的优劣，也就是优势。用它来乘 $\ln\pi$ 的梯度，就能让好的动作概率上升、
+差的动作概率下降。
+
+综上所述，圈出的这部分是价值网络对动作 $a_t$ 的评价：$a_t$ 越好，这部分值就越大。在训练的过程中，
+这部分被用来指导策略网络的更新，这就是 critic 的作用——它自己不做决策，只负责给 actor 的动作打分、算优势。
+
+\subsection{总结}
+
+我们来总结一下 advantage actor-critic 方法。
+
+策略网络也叫 actor，决策是由它做的：它根据状态 $s$ 来计算动作 $a$ 的概率分布，从而控制 agent 与环境交互。
+agent 执行动作 $a$ 之后，环境会做状态转移，给出新的状态。
+
+为了训练策略网络，我们还需要价值网络来评价动作 $a$ 的好坏。价值网络被称作 critic：它会评估相邻两个状态，
+从而得知动作 $a$ 带来的 advantage 优势，然后把这个优势告诉策略网络。
+
+\begin{center}
+\begin{tikzpicture}[>=Stealth,every node/.style={font=\small}]
+  \node[draw,rounded corners,fill=red!8,minimum width=2.4cm,minimum height=1.3cm,align=center] (pn) {Policy\\Network\\(Actor)};
+  \node[draw,rounded corners,fill=violet!14,minimum width=2.4cm,minimum height=1.3cm,align=center,right=2.2cm of pn] (vn) {Value\\Network\\(Critic)};
+  \node[draw,rounded corners,fill=gray!8,minimum width=2.6cm,minimum height=1.3cm,right=2.6cm of vn] (env) {Environment};
+  % top: action
+  \draw[->,red] (pn.north) |- ++(0,0.8) -| (env.north) node[pos=0.25,above,black]{Action $a$};
+  % bottom: state
+  \draw[->,green!45!black] (env.south) |- ++(0,-0.8) -| (pn.south) node[pos=0.25,below,black]{State $s$};
+  \draw[->,green!45!black] (env.south) |- ++(0,-0.8) -| (vn.south);
+  % reward
+  \draw[->,blue] (env.west) -- (vn.east) node[midway,above,black]{Reward $r$};
+  % advantage
+  \draw[->,violet] (vn.west) -- (pn.east) node[midway,above,black]{Advantage};
+\end{tikzpicture}
+\\[2pt]
+{\small A2C 的信息流：actor 靠 state 决策、输出 action；critic 靠 reward 学习，把 advantage 反馈给 actor。}
+\end{center}
+
+训练策略网络要用到状态 $s$、动作 $a$ 以及价值网络提供的优势，用策略梯度来更新策略网络参数 $\boldsymbol\theta$，
+让策略网络做出的决策越来越好。训练价值网络要用到状态 $s$ 和奖励 $r$，我们用 TD 算法更新价值网络参数 $\mathbf{w}$，
+让价值网络对状态价值的预测越来越准，从而给策略网络提供越来越可靠的优势信号。
+
+这节课就讲到这里。下节课我们用 multi-step TD target 改进 A2C 的训练，然后再对比上节课的 REINFORCE with baseline
+与这节课的 A2C，分析它们的异同点，帮助大家更深入地理解策略学习。感谢大家观看。
+
+
+\clearpage
+
+
+% ===== sec_ws4_compare =====
+
+\section{REINFORCE 与 A2C 的异同}
+
+大家好，我是王树森。前两节课我们学习了 REINFORCE with Baseline 与 A2C 这两种方法。它们非常类似，区别很小；其实 REINFORCE with Baseline 可以看作 A2C 的一种特例。这节课我们就把两种方法放在一起对比，分析它们的异同，帮助大家更深入地理解这两种方法。这几节课数学很多，希望这一节的梳理能把前面零散的知识点串成一条清晰的线索。
+
+\subsection{相同的神经网络结构}
+
+我们先看两种方法的相同之处。REINFORCE with Baseline 和 A2C 都需要一个策略网络和一个价值网络，而且它们用的神经网络长得完全一样，没有任何差别。前两节课已经解释过神经网络的结构，这里就不再具体讲解了，只做一个简短的回顾。
+
+如下图所示，我们把状态 $s$（比如超级玛丽游戏的一帧画面）输入一个卷积层 \texttt{Conv}，得到一个特征向量 \texttt{feature}。这个特征向量随后被两个分支共享：上面一支经过全连接层 \texttt{Dense1} 再经过 \texttt{Softmax} 激活，输出策略网络 $\pi(a\,|\,s;\boldsymbol{\theta})$，它是动作空间上的一个概率分布；下面一支经过全连接层 \texttt{Dense2}，输出一个实数，也就是价值网络 $v(s;\mathbf{w})$ 对状态价值的估计。
+
+\begin{center}
+\begin{tikzpicture}[
+  font=\small,
+  box/.style={draw,rounded corners=2pt,fill=gray!12,minimum height=7mm,inner sep=4pt},
+  >={Stealth[length=2.4mm]}]
+  \node (state) [draw,fill=blue!5,minimum width=17mm,minimum height=11mm] {state $s$};
+  \node (conv)  [box,right=10mm of state] {\texttt{Conv}};
+  \node (feat)  [draw,fill=green!35!black!55,minimum width=3mm,minimum height=12mm,right=9mm of conv,label=below:{\texttt{feature}}] {};
+  \node (d1) [box,above right=3mm and 10mm of feat] {\texttt{Dense1}};
+  \node (d2) [box,below right=3mm and 10mm of feat] {\texttt{Dense2}};
+  \node (sm) [box,right=14mm of d1] {\texttt{Softmax}};
+  \node (pi) [right=12mm of sm] {$\pi(a\,|\,s;\boldsymbol{\theta})$};
+  \node (v)  [right=16mm of d2] {$v(s;\mathbf{w})$};
+  \draw[->] (state) -- (conv);
+  \draw[->] (conv) -- (feat);
+  \draw[->] (feat.east) -- (d1.west);
+  \draw[->] (feat.east) -- (d2.west);
+  \draw[->] (d1) -- (sm);
+  \draw[->] (sm) -- (pi);
+  \draw[->] (d2) -- (v);
+\end{tikzpicture}
+\end{center}
+
+虽然 A2C 和 REINFORCE 用的神经网络一样，但是价值网络的功能有所区别。在 A2C 中，价值网络被称作 Critic（评委），它用来评价 Actor（演员，也就是策略网络）的表现，指导策略网络往好的方向更新。而在 REINFORCE 中，这个价值网络仅仅是一个 baseline（基线）而已，它并不会评价动作的好坏。Baseline 的唯一用途，就是降低随机梯度所造成的方差，让训练更稳定、更快收敛。这是两种方法在“意图”上的一个细微差别，虽然公式形式几乎相同，但价值网络所扮演的角色不太一样。
+
+\subsection{用多步 TD Target 改进 A2C}
+
+在正式对比之前，我们先回顾一下上节课介绍的 A2C，然后用 multi-step TD target（多步 TD 目标）来改进 A2C，提升它的表现。
+
+先来复习 A2C 的训练。每一轮我们观测到一个 transition（状态转移），记作 $(s_t, a_t, r_t, s_{t+1})$。用奖励 $r_t$ 和价值网络算出 TD target，记作 $y_t$：
+
+\begin{align}
+y_t \;=\; r_t + \gamma \cdot v(s_{t+1};\mathbf{w}).
+\end{align}
+
+然后计算 TD error（TD 误差），记作 $\delta_t$，它等于 $t$ 时刻价值网络的预测 $v(s_t;\mathbf{w})$ 与 TD target $y_t$ 两者之差：
+
+\begin{align}
+\delta_t \;=\; v(s_t;\mathbf{w}) - y_t.
+\end{align}
+
+有了 $\delta_t$，就可以更新两个神经网络。先更新策略网络的参数 $\boldsymbol{\theta}$，做梯度上升让策略变得更好；下面这一项是近似策略梯度：
+
+\begin{align}
+\boldsymbol{\theta} \;\leftarrow\; \boldsymbol{\theta} - \beta \cdot \delta_t \cdot \frac{\partial \ln \pi(a_t\,|\,s_t;\boldsymbol{\theta})}{\partial \boldsymbol{\theta}}.
+\end{align}
+
+最后更新价值网络的参数 $\mathbf{w}$，做梯度下降，让 TD error 变小：
+
+\begin{align}
+\mathbf{w} \;\leftarrow\; \mathbf{w} - \alpha \cdot \delta_t \cdot \frac{\partial v(s_t;\mathbf{w})}{\partial \mathbf{w}}.
+\end{align}
+
+现在我们特别看一下计算 TD target $y_t$ 这一步。更新两个神经网络都要用到 $y_t$，而这里的 $y_t$ 只用到了一个奖励 $r_t$，所以它是 one-step TD target（一步 TD 目标）。前面 TD 算法那节课上讲过 multi-step TD target，multi-step 的意思就是 TD target 里面包含多个奖励。我们完全可以把 $y_t$ 替换成 multi-step TD target，实际效果比 one-step 要好。
+
+\subsection{一步与多步 TD Target 的对比}
+
+我们把一步和多步 TD target 放在一起对比。这是一步 TD target：每次只观测一个 transition $(s_t, a_t, r_t, s_{t+1})$，其中只包含一个奖励 $r_t$，用这一个奖励来计算 TD target：
+
+\begin{align}
+y_t \;=\; r_t + \gamma \cdot v(s_{t+1};\mathbf{w}).
+\end{align}
+
+而实际实现的时候，最好用多步 TD target。这时每次要用 $m$ 个连续的 transition，把它们记作
+\[
+\big\{(s_{t+i},\, a_{t+i},\, r_{t+i},\, s_{t+i+1})\big\}_{i=0}^{m-1},
+\]
+里面一共包含 $m$ 个奖励。用这 $m$ 个奖励去算 TD target，就得到 $m$-step TD target：
+
+\begin{align}
+y_t \;=\; \sum_{i=0}^{m-1} \gamma^{i} \cdot r_{t+i} \;+\; \gamma^{m} \cdot v(s_{t+m};\mathbf{w}).
+\end{align}
+
+这个公式以前我们推导过，前面一部分是 $m$ 个真实观测到的奖励的加权和，后面一部分是价值网络对第 $m$ 步之后状态的估计。不熟悉的话可以去看 TD 算法那节课程。
+
+有了多步 TD target，就得到改进后的算法。算法本身几乎没有变化，唯一的区别就在 TD target 这一处：我们把原先的 one-step TD target 替换成了 $m$-step TD target。也就是说，观测的是从时刻 $t$ 到 $t+m-1$ 的一小段轨迹，然后
+
+\begin{align}
+y_t &\;=\; \sum_{i=0}^{m-1} \gamma^{i} \cdot r_{t+i} + \gamma^{m} \cdot v(s_{t+m};\mathbf{w}), \\
+\delta_t &\;=\; v(s_t;\mathbf{w}) - y_t,
+\end{align}
+
+之后更新策略网络和价值网络的两条公式与前面完全一样。这里的 $y_t$ 包含了 $m$ 个观测到的奖励。
+
+\subsection{回顾 REINFORCE with Baseline}
+
+接下来我们复习一下 REINFORCE with Baseline。它同样有策略网络和价值网络，但是训练的算法跟 A2C 有一点区别。
+
+回顾 REINFORCE 算法：每次要打一局游戏，一直玩到结束为止，于是观测到一整条轨迹，其中包含所有的状态、动作以及奖励。然后用观测到的奖励来计算回报（return），记作 $u_t$。$u_t$ 是从 $t$ 时刻开始所有奖励的加权和：
+
+\begin{align}
+u_t \;=\; \sum_{i=t}^{n} \gamma^{\,i-t} \cdot r_i.
+\end{align}
+
+请注意，$u_t$ 是完全真实观测到的，它跟 TD target $y_t$ 不一样——$y_t$ 里含有价值网络自己的估计，而 $u_t$ 全部来自真实奖励。
+
+然后计算价值网络的预测与回报之间的差，记作 $\delta_t$：
+
+\begin{align}
+\delta_t \;=\; v(s_t;\mathbf{w}) - u_t.
+\end{align}
+
+它不是 TD error，但是跟 TD error 长得很像。有了 $\delta_t$，就用策略梯度来更新策略网络，下面这一项就是策略梯度，它用到了上面算出的 $\delta_t$：
+
+\begin{align}
+\boldsymbol{\theta} \;\leftarrow\; \boldsymbol{\theta} - \beta \cdot \delta_t \cdot \frac{\partial \ln \pi(a_t\,|\,s_t;\boldsymbol{\theta})}{\partial \boldsymbol{\theta}}.
+\end{align}
+
+最后做梯度下降更新价值网络，这样可以让价值网络的输出去拟合观测到的回报 $u_t$：
+
+\begin{align}
+\mathbf{w} \;\leftarrow\; \mathbf{w} - \alpha \cdot \delta_t \cdot \frac{\partial v(s_t;\mathbf{w})}{\partial \mathbf{w}}.
+\end{align}
+
+你可以自己把 A2C 和 REINFORCE with Baseline 两套公式并排比较一下。你会发现，两者唯一的区别就在于这个地方：REINFORCE 用的是回报 $u_t$，完全基于真实观测到的奖励；而 A2C 用的是 TD target $y_t$，它一部分基于真实观测，一部分基于价值网络自己的估计。除此之外，从策略网络的梯度更新，到价值网络的梯度下降，再到 $\delta_t$ 的算法作用，A2C 和 REINFORCE 这两种方法没有任何区别。正因为如此，一旦你彻底理解了其中一种方法，另一种方法几乎不需要额外再学。
+
+\subsection{TD Target 与 Return：从 A2C 到 REINFORCE}
+
+现在我们来对比 A2C 和 REINFORCE，结论是这两种方法非常相似，REINFORCE 其实是 A2C 的一种特例。为了看清这一点，我们从 $m$-step TD target 出发，看它在两种极端情况下会变成什么。
+
+先看 A2C 用的 $m$-step TD target：
+
+\begin{align}
+y_t \;=\; \sum_{i=0}^{m-1} \gamma^{i} \cdot r_{t+i} + \gamma^{m} \cdot v(s_{t+m};\mathbf{w}).
+\end{align}
+
+它包含了 $m$ 个观测到的奖励。你自己 Google 一下，可以找到很多 A2C 的代码，它们都是用这种 multi-step TD target，而不是用 one-step TD target，因为 multi-step 的效果通常比 one-step 更好。
+
+\textbf{第一种极端情况：令 $m=1$。} One-step TD target 其实是 multi-step 的一种特例，只要让 $m$ 等于 $1$，只用一个观测到的奖励 $r_t$，上面的公式就退化成
+
+\begin{align}
+y_t \;=\; r_t + \gamma \cdot v(s_{t+1};\mathbf{w}).
+\end{align}
+
+这就是 one-step TD target。前面说过，one-step 的效果通常不如 multi-step。
+
+\textbf{第二种极端情况：用一局游戏所有的奖励。} 我们再看 $m$-step TD target，它利用了 $m$ 个观测到的奖励。一种极端情况是利用一局游戏里所有的奖励，也就是从当前时刻 $t$ 一直取到最后一个时刻 $n$ 的所有奖励。那么公式后面那一项 $\gamma^{m} \cdot v(s_{t+m};\mathbf{w})$ 就被丢掉了，于是 TD target $y_t$ 就只包含观测到的奖励，不再包含价值网络自己的估计——也就是说不做 bootstrapping（自举）。这样一来，TD target $y_t$ 就变成了观测到的回报 $u_t$：
+
+\begin{align}
+y_t \;\longrightarrow\; u_t \;=\; \sum_{i=t}^{n} \gamma^{\,i-t} \cdot r_i.
+\end{align}
+
+于是 A2C 就变成了 REINFORCE。由此可以看出，REINFORCE 是 A2C 的一种特例：A2C 要计算 multi-step TD target，如果我用一局游戏里所有的奖励去计算这个 multi-step TD target，也就是不做 bootstrapping，那么 A2C 就变成了 REINFORCE。
+
+我们可以把这条主线画成一张图：$m$-step TD target 居中，往上取 $m=1$ 就得到 one-step，往下用尽所有奖励、丢掉自举项就得到 REINFORCE 的回报。
+
+\begin{center}
+\begin{tikzpicture}[font=\small,>={Stealth[length=2.6mm]},
+  band/.style={draw=black!30,fill=blue!6,rounded corners=2pt,inner sep=5pt,text width=112mm,align=center}]
+  \node (one) [band] {A2C，one-step TD target：$\;y_t = r_t + \gamma \cdot v(s_{t+1};\mathbf{w})$};
+  \node (mid) [band,below=16mm of one] {A2C，$m$-step TD target：$\;y_t = \sum_{i=0}^{m-1}\gamma^{i} r_{t+i} + \gamma^{m} v(s_{t+m};\mathbf{w})$};
+  \node (rf)  [band,below=16mm of mid,fill=red!6] {REINFORCE：$\;y_t$ 变成 $u_t = \sum_{i=t}^{n}\gamma^{\,i-t} r_i$};
+  \draw[->,line width=1pt] (mid) -- node[right=1mm]{只用一个奖励（$m=1$）} (one);
+  \draw[->,line width=1pt] (mid) -- node[right=1mm]{用上所有奖励（不做 bootstrapping）} (rf);
+\end{tikzpicture}
+\end{center}
+
+\subsection{A2C 与 REINFORCE 的异同小结}
+
+我再把 A2C 与 REINFORCE 的异同分析一遍，做个收尾。A2C 通常使用多步 TD target $y_t$，它带有 bootstrapping（自举），包含了 $m$ 个奖励 $r$：
+
+\begin{align}
+y_t \;=\; \sum_{i=0}^{m-1} \gamma^{i} \cdot r_{t+i} + \gamma^{m} \cdot v(s_{t+m};\mathbf{w}).
+\end{align}
+
+而 REINFORCE 使用的是观测到的回报，不做 bootstrapping：
+
+\begin{align}
+u_t \;=\; \sum_{i=0}^{\,n-t} \gamma^{i} \cdot r_{t+i}.
+\end{align}
+
+如果我们在 A2C 里使用一局游戏所有的奖励，也就是不做 bootstrapping，那么上面的 TD target $y_t$ 就变成了回报 $u_t$，于是上面的 A2C 就变成了下面的 REINFORCE。所以说，REINFORCE 和 A2C 的唯一区别，就是用回报 $u_t$ 还是用 TD target $y_t$。而 $u_t$ 又是 $y_t$ 的一种特例，所以 REINFORCE 也是 A2C 的一种特例。
+
+\begin{tcolorbox}[colback=gray!4,colframe=black!55,title=本节要点]
+\begin{itemize}[leftmargin=1.4em,itemsep=3pt]
+  \item REINFORCE with Baseline 与 A2C 用\textbf{完全相同}的策略网络和价值网络；差别仅在于 A2C 的价值网络是 Critic（评价动作），而 REINFORCE 的价值网络只是 baseline（降方差）。
+  \item A2C 用 $m$-step TD target $y_t$（带 bootstrapping），实际实现建议用多步而非一步；REINFORCE 用真实回报 $u_t$（不带 bootstrapping）。
+  \item 令 $m=1$，$m$-step 退化为 one-step TD target；令 $m$ 取满一局所有奖励并丢掉自举项，$y_t$ 就变成 $u_t$，A2C 便退化为 REINFORCE。
+  \item 因此 $u_t$ 是 $y_t$ 的特例，\textbf{REINFORCE 是 A2C 的一种特例}。
+\end{itemize}
+\end{tcolorbox}
+
+这节课的内容就讲完了。这几节课数学很多，能坚持看到这里挺不容易的。最后我说几句题外话：想搞懂强化学习，一定要从数学入手，最快的捷径就是数学公式。每一种强化学习算法的本质，都是几个核心的数学公式，只要搞明白这些公式是怎么来的，你就能看到算法的本质。我就说这么多，分享一些人生经验，希望能帮助大家提高。
+
+
+\clearpage
+\end{document}

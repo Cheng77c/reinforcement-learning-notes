@@ -1,0 +1,545 @@
+% !TEX program = xelatex
+\documentclass[11pt]{ctexart}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{geometry}
+\geometry{a4paper,margin=2.4cm}
+\usepackage{enumitem}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,shapes.geometric,shapes.symbols,calc}
+\usepackage[most]{tcolorbox}
+
+\newcommand{\E}{\mathbb{E}}
+\renewcommand{\S}{\mathcal{S}}
+\newcommand{\A}{\mathcal{A}}
+\newcommand{\R}{\mathcal{R}}
+\newcommand{\Nbhd}{\mathcal{N}}
+\newcommand{\tol}{\boldsymbol{\theta}_{\mathrm{old}}}
+\newcommand{\tnew}{\boldsymbol{\theta}_{\mathrm{new}}}
+\newcommand{\bth}{\boldsymbol{\theta}}
+
+\title{\textbf{深度强化学习基础——TRPO 置信域策略优化}}
+\author{整理自 王树森《深度强化学习基础》系列}
+\date{}
+
+\begin{document}
+\maketitle
+
+\begin{quote}
+\small\itshape 这节课的内容是 Trust Region Policy Optimization，缩写是 TRPO，中文叫做置信域策略优化。
+TRPO 是一种策略学习算法，跟以前学的策略梯度有些相似之处。跟策略梯度算法相比，TRPO 的坏处是计算量更大，
+但是 TRPO 的好处在于表现更稳定、收敛更快。Trust Region 并不是很新的东西，更不是 TRPO 这篇论文首创的，
+它是数值优化领域一类很经典的算法。在讲 TRPO 之前，我要先简单介绍一下 trust region 算法；如果你理解了
+trust region 算法，你就能理解 TRPO 这篇论文。我假设大家对数值优化已经有所了解，你至少应该知道什么是
+优化模型、目标函数和约束条件。
+\end{quote}
+
+\tableofcontents
+\bigskip
+
+\section{优化基础：梯度上升与随机梯度上升}
+
+在介绍 trust region 算法之前，我们先回顾一下梯度上升算法。这是数值优化里的基础知识，跟强化学习还没有关系，
+但稍后要用到。
+
+\subsection{梯度上升（Gradient Ascent）}
+
+我们考虑这样一个最大化问题：
+\[
+\bth^{\star}=\operatorname*{arg\,max}_{\bth}\; J(\bth).
+\]
+这里的 $J(\bth)$ 是目标函数，$\bth$ 是优化变量，把最优解记作 $\bth^{\star}$。我们想要用数值算法寻找 $\bth^{\star}$。
+梯度上升是解决最大化问题最简单的数值算法，算法重复下面这两步，直到梯度的二范数接近 $0$：
+
+\begin{tcolorbox}[colback=gray!4,colframe=black!55,title=\textbf{梯度上升（Gradient Ascent）重复：}]
+\begin{enumerate}[leftmargin=2.2em,itemsep=3pt]
+  \item 在当前的点 $\tol$，计算目标函数 $J$ 在 $\tol$ 这个点的梯度，记作小 $\mathbf{g}$：
+  \[
+  \mathbf{g}=\frac{\partial J(\bth)}{\partial\bth}\bigg|_{\bth=\tol}.
+  \]
+  \item 沿着梯度方向走，可以让目标函数的值变大，所以做梯度上升，把 $\alpha$ 乘以 $\mathbf{g}$ 加到 $\tol$ 上，
+  得到新的变量 $\tnew$：
+  \[
+  \tnew\;\leftarrow\;\tol+\alpha\cdot\mathbf{g}.
+  \]
+\end{enumerate}
+\end{tcolorbox}
+
+\noindent 这里的 $\alpha$ 是学习率，也叫步长。执行第一步求梯度、第二步做上升，这两步就完成了一轮梯度上升；
+重复这两步很多次，算法就会收敛。第一步是求梯度：变量 $\bth$ 当前的值是 $\tol$，我们计算目标函数 $J$ 在
+$\tol$ 这个点的梯度，记作小 $\mathbf{g}$。第二步是沿着梯度方向走：因为沿着梯度方向走可以让目标函数的值变大，
+所以我们做梯度上升，把 $\alpha$ 乘以 $\mathbf{g}$ 加到当前的 $\tol$ 上，得到新的变量 $\tnew$。
+注意这里的问题是最大化，所以用梯度上升；假如问题是最小化，那么就要用梯度下降。
+
+\subsection{随机梯度上升（Stochastic Gradient Ascent）}
+
+使用梯度上升算法的前提，是知道目标函数 $J$ 关于变量 $\bth$ 的梯度。但是有些情况下，梯度是算不出来的。
+比如我们后面会遇到的这个例子：目标函数是
+\[
+J(\bth)=\E_{S}\bigl[V(S;\bth)\bigr],
+\]
+它是函数 $V(S;\bth)$ 的期望，期望是关于状态 $S$ 求的。想求这个期望的话需要做定积分，但是定积分可能没有解析解，
+也就是说我们求不出这个期望；求不出期望，也就不可能算出梯度。
+
+虽然求不出梯度，但是我们可以求出随机梯度。随机梯度是对期望的蒙特卡洛近似；用随机梯度来代替梯度，
+那么得到的算法就是随机梯度上升。随机梯度上升重复下面这三个步骤：
+
+\begin{tcolorbox}[colback=gray!4,colframe=black!55,title=\textbf{随机梯度上升（Stochastic Gradient Ascent）重复：}]
+\begin{enumerate}[leftmargin=2.2em,itemsep=3pt]
+  \item 由于 $S$ 是个随机变量、期望是关于 $S$ 求的，那么我们就做随机抽样，观测到一个 $s$：$\;s\leftarrow$ random sampling.
+  \item 在当前的点 $\tol$，对 $V(s;\bth)$ 关于 $\bth$ 求梯度，把梯度记作小 $\mathbf{g}$：
+  \[
+  \mathbf{g}=\frac{\partial V(s;\bth)}{\partial\bth}\bigg|_{\bth=\tol}.
+  \]
+  小 $\mathbf{g}$ 就是个随机梯度，它是对目标函数的梯度的蒙特卡洛近似。
+  \item 最后做随机梯度上升，用随机梯度小 $\mathbf{g}$ 来更新变量，得到新的变量 $\tnew$：
+  \[
+  \tnew\;\leftarrow\;\tol+\alpha\cdot\mathbf{g}.
+  \]
+\end{enumerate}
+\end{tcolorbox}
+
+\noindent 以前我们学过策略梯度算法，那些算法其实都是用随机梯度上升来最大化目标函数 $J$，因为那里的目标函数也是一个
+求不出解析解的期望，只能退而求其次用随机梯度。刚才讲了梯度上升和随机梯度上升这两种算法，
+接下来是这节课的重点：trust region 算法，翻译成置信域算法。
+
+\section{置信域（Trust Region）}
+
+优化问题还是跟刚才一样：目标函数是 $J$，变量是 $\bth$，把 $\tol$ 记作变量 $\bth$ 当前的值。
+
+\subsection{邻域的定义}
+
+我们用符号 $\Nbhd(\tol)$ 表示 $\tol$ 的一个邻域，也就是一个集合，其中包含 $\tol$ 附近所有的点。举个例子，
+这个邻域可以定义成：
+\[
+\Nbhd(\tol)=\Bigl\{\,\bth\;\big|\;\bigl\|\bth-\tol\bigr\|_{2}\le\Delta\,\Bigr\}.
+\]
+这里 $\|\bth-\tol\|_{2}$ 是 $\bth$ 与 $\tol$ 的二范数距离，$\Delta$ 是一个正实数。这个不等式的意思是：
+$\bth$ 与 $\tol$ 之间的距离不能超过 $\Delta$。这个集合包含 $\tol$ 附近所有的点，这些点与 $\tol$ 的距离
+都不超过 $\Delta$。
+
+我来画一下这个邻域。给定点 $\tol$，假设它是二维向量，那么下面这个圆就是 $\tol$ 的邻域，邻域的半径等于 $\Delta$，
+我们把这个邻域记作符号 $\Nbhd(\tol)$。
+
+\begin{center}
+\begin{tikzpicture}[>=Stealth]
+  \fill[blue!14] (0,0) circle (1.6cm);
+  \draw[blue!40] (0,0) circle (1.6cm);
+  \fill[violet] (0,0) circle (2pt);
+  \node[below=1pt] at (0,0) {$\tol$};
+  \draw[->,gray!60!black] (0,0) -- (1.13,1.13) node[midway,above left=-2pt] {\small Radius $\Delta$};
+  \node[blue!55!black] at (0,-2.0) {$\Nbhd(\tol)$};
+\end{tikzpicture}
+\end{center}
+
+\subsection{什么时候一个邻域是「置信域」}
+
+现在假设我们有这么一个函数 $L(\bth\mid\tol)$，这个函数的变量是 $\bth$，它依赖于 $\tol$。如果这个函数 $L$
+在 $\tol$ 的邻域 $\Nbhd(\tol)$ 内非常接近目标函数 $J(\bth)$，那么这个邻域就被称作 \textbf{trust region 置信域}。
+字面的意思就是说：我们信任这个邻域 $\Nbhd(\tol)$——在这个邻域上，我们可以用函数 $L$ 来代替目标函数 $J$。
+
+通常来说，$J$ 是个很复杂的函数，而 $L$ 是个相对简单的函数。用 $L$ 代替 $J$ 的话，可以让优化变得更容易。
+但是要注意，$L$ 并不是总接近 $J$，$L$ 只是在 $\tol$ 的邻域内接近 $J$ 而已，这就是为什么要强调 trust region 置信域。
+
+\section{置信域算法（Trust Region Algorithms）}
+
+刚才我们定义了置信域，它是指 $\tol$ 的邻域。接下来我介绍置信域算法，算法利用到了置信域的这条性质：
+在 $\tol$ 的邻域上，我们人为构造的函数 $L$ 非常接近目标函数 $J$，于是我们可以拿 $L$ 代替 $J$。
+我们在 $\tol$ 的邻域中寻找 $L$ 的最大值；由于 $L$ 和 $J$ 很接近，于是能最大化 $L$ 的点，也能让函数 $J$ 变大。
+这就是置信域算法的基本思路。
+
+\subsection{两个步骤：Approximation 与 Maximization}
+
+置信域算法重复 approximation（近似）和 maximization（最大化）这两步，直到算法收敛。
+
+\begin{tcolorbox}[colback=gray!4,colframe=black!55,title=\textbf{置信域算法（Trust Region Algorithms）重复：}]
+\begin{enumerate}[leftmargin=2.4em,itemsep=4pt]
+  \item \textbf{Approximation（做近似）：}给定旧的变量 $\tol$，构造函数 $L(\bth\mid\tol)$，要求 $L$ 在 $\tol$ 的
+  邻域 $\Nbhd(\tol)$ 上近似目标函数 $J(\bth)$。构造 $L$ 的方法各种各样：比如可以是 $J$ 的二阶泰勒展开，
+  也可以是 $J$ 的蒙特卡洛近似，只要让 $L$ 在置信域内接近 $J$ 就行了。
+  \item \textbf{Maximization（最大化）：}在置信域里面搜索函数 $L$ 的最大值，把最大值记作 $\tnew$，
+  也就是变量 $\bth$ 新的值：
+  \[
+  \tnew\;\leftarrow\;\operatorname*{arg\,max}_{\bth\in\Nbhd(\tol)}\;L(\bth\mid\tol).
+  \]
+\end{enumerate}
+\end{tcolorbox}
+
+\noindent 注意，第二步这个问题是带约束的最大化问题，求解起来比较慢。置信域算法每一轮都需要求解这样一个问题，
+所以置信域算法的速度并不快，它总的计算量往往比梯度下降和随机梯度下降要大。但置信域算法的好处在于比梯度算法
+更稳定：即便这个最优化问题求解得不准确也没有关系，置信域算法的表现还是会很好。
+
+\subsection{用一元函数图解一轮循环}
+
+我用一个一元函数来讲解置信域算法。下面这条绿色的曲线是目标函数 $J$ 的图像，横轴表示函数的变量 $\bth$。
+红色的点是当前变量的值 $\tol$，它对应函数上的这个蓝点 $\bigl(\tol,\,J(\tol)\bigr)$。
+
+\begin{center}
+\begin{tikzpicture}[>=Stealth,scale=1.0]
+  \draw[->,gray] (-0.3,0) -- (9,0) node[right] {\small Variable};
+  \draw[->,gray] (0,-0.3) -- (0,4.2) node[above] {\small Function Value};
+  % J curve (green)
+  \draw[green!45!black,thick] plot[smooth,tension=0.7] coordinates
+    {(0.4,3.5)(1.2,2.2)(2.4,3.3)(3.8,2.35)(5.2,1.4)(6.6,1.9)(7.8,3.2)};
+  \node[green!45!black] at (8.15,3.2) {$J(\bth)$};
+  % L curve (purple) tangent-ish around theta_old=3.8
+  \draw[violet,thick] plot[smooth,tension=0.7] coordinates
+    {(1.6,1.1)(2.6,2.9)(3.1,3.05)(3.8,2.35)(5.0,1.5)(5.6,1.55)};
+  \node[violet] at (1.55,1.35) {\small $L(\bth\mid\tol)$};
+  % blue point
+  \fill[blue] (3.8,2.35) circle (2.6pt);
+  \node[blue] at (5.0,3.0) {\small $\bigl(\tol,J(\tol)\bigr)$};
+  % red point on axis
+  \fill[red!80!black] (3.8,0) circle (2.6pt);
+  \node[red!80!black,below] at (3.8,-0.05) {$\tol$};
+  \draw[dotted,gray] (3.8,0) -- (3.8,2.35);
+  % trust region brackets
+  \draw[red,thick] (2.9,-0.75) -- (2.9,-0.55) -- (4.7,-0.55) -- (4.7,-0.75);
+  \node[red] at (3.8,-1.15) {\small Trust Region};
+\end{tikzpicture}
+\end{center}
+
+这条紫色的曲线是对目标函数 $J$ 的近似，把这条紫色的曲线记作函数 $L$。在点 $\tol$ 的附近，函数 $L$ 非常接近
+目标函数 $J$；$\tol$ 的邻域就是置信域，在这个区间上，紫色函数 $L$ 足够接近绿色的函数 $J$。到这里我们就完成了
+第一步 Approximation、也就是做近似。
+
+下面是第二步 Maximization、也就是最大化。在置信域的范围内，对紫色曲线 $L$ 求最大化，最大化的解不能超出
+置信域的范围。用优化算法寻找紫色曲线 $L$ 的最大值，用什么算法都可以；我们找到的这个地方就是最大值，
+而且它没有超出置信域的范围。这个红色的点、也就是它对应的横坐标，就是变量 $\bth$ 新的值 $\tnew$。这样我们就
+完成了一轮循环。当前的 $\tnew$ 并不是目标函数 $J$ 的最优解，所以还得继续运行置信域算法，不断重复 approximation
+和 maximization 这两步，我们就能找到目标函数 $J$ 的局部最优解。
+
+\subsection{整体轨迹与半径的自动调整}
+
+下面这张图是置信域算法得到的轨迹。图中的蓝色圆圈是每一步的置信域，可以看到置信域的半径可以发生变化，
+我们通常让置信域逐渐变小，算法就会一步步收敛到局部最优解。
+
+\begin{center}
+\begin{tikzpicture}[>=Stealth,scale=0.9]
+  \draw[->,gray] (-2.6,0) -- (1.9,0);
+  \draw[->,gray] (0,-1.2) -- (0,2.7);
+  % trust regions (fading circles) along a curved path
+  \fill[blue!22] (-1.55,1.15) circle (0.95cm);
+  \fill[blue!26] (-0.95,0.55) circle (0.72cm);
+  \fill[blue!30] (-0.5,0.2) circle (0.55cm);
+  \fill[blue!34] (-0.1,0.0) circle (0.42cm);
+  \fill[blue!40] (0.35,0.2) circle (0.32cm);
+  \fill[blue!48] (0.75,0.55) circle (0.24cm);
+  \fill[blue!58] (1.0,0.9) circle (0.16cm);
+  % iterate path
+  \draw[black,thick] (-1.3,1.4)--(-1.3,1.0)--(-1.05,0.9)--(-0.7,0.55)
+      --(-0.45,0.15)--(-0.15,-0.05)--(0.15,-0.05)--(0.45,0.15)--(0.7,0.5)--(0.9,0.85)--(1.0,1.0);
+  \foreach \p in {(-1.3,1.4),(-1.3,1.0),(-1.05,0.9),(-0.7,0.55),(-0.45,0.15),(-0.15,-0.05),(0.15,-0.05),(0.45,0.15),(0.7,0.5),(0.9,0.85),(1.0,1.0)}
+     \node at \p {\tiny$\boldsymbol\times$};
+\end{tikzpicture}
+\end{center}
+
+在算法运行的过程中，置信域的半径 $\Delta$ 可能发生变化，有很多方法可以自动调整半径 $\Delta$ 的大小。
+从图上可以看出来：一开始离最优解还很远的时候，蓝色圆圈比较大，算法可以放心地大步走；越接近最优解，
+蓝色圆圈就越小，算法的步子也越来越小，这样才能稳稳地收敛到局部最优解，而不至于在最优解附近来回震荡。
+数值优化算法的书里面通常都有置信域算法，怎么样自动调整半径 $\Delta$ 也在这些书里有讲，感兴趣的话可以找本书
+看一看。
+
+\subsection{小结}
+
+我再总结一下置信域算法。它不断重复两个步骤：第一步是做近似，对目标函数 $J$ 做近似，得到函数 $L$；
+第二步是最大化，在当前 $\tol$ 的邻域内寻找 $L$ 的最大值，得到下一个点 $\tnew$。这个邻域就是图中蓝色的圆圈，
+被称作置信域。不断重复上面的过程，算法会收敛到局部最优解。
+
+这节课我们要用到置信域算法，但你不用管置信域算法的细节，你只要记住置信域算法的两个步骤：
+第一，做近似；第二，最大化。前面我讲的全都是数值优化的基础知识，跟强化学习一点关系也没有。下面我要开始
+讲强化学习。
+
+\section{策略学习基础回顾}
+
+我们先回顾一下策略学习的基础知识，稍后要用到。以前讲过策略梯度，策略梯度是关于策略网络的参数 $\bth$ 求的。
+策略网络 $\pi(a\mid s;\bth)$ 是一个神经网络，它的参数是 $\bth$，我们用策略网络来控制智能体做运动。
+
+状态价值函数 $V_{\pi}$ 是动作价值函数 $Q_{\pi}$ 的期望，期望是关于动作 $A$ 求的。把 $A$ 当作随机变量，
+动作 $A$ 的概率密度函数是 $\pi$，于是可以把期望等价写成连加的形式：
+\[
+V_{\pi}(s)=\E_{A\sim\pi}\bigl[Q_{\pi}(s,A)\bigr]=\sum_{a}\pi(a\mid s;\bth)\cdot Q_{\pi}(s,a).
+\]
+期望里面有策略网络 $\pi(a\mid s;\bth)$，它的参数是 $\bth$，所以状态价值函数 $V_{\pi}$ 依赖于参数 $\bth$。
+
+这里我们用策略网络 $\pi(a\mid s;\bth)$ 来控制智能体。回顾一下策略学习的目标：我们希望学到一组参数 $\bth$，
+让策略网络 $\pi$ 尽量好，也就是让状态价值 $V_{\pi}$ 尽量大。为此我们把目标函数记作 $J(\bth)$，它是状态价值
+$V_{\pi}(S)$ 关于状态 $S$ 的期望：
+\[
+J(\bth)=\E_{S}\bigl[V_{\pi}(S)\bigr].
+\]
+这个期望消掉了状态 $S$，得到的 $J(\bth)$ 就只跟策略网络 $\pi$ 有关，也就是只跟策略网络的参数 $\bth$ 有关。
+$J(\bth)$ 越大，说明策略网络 $\pi$ 越好，所以策略学习就是要寻找参数 $\bth$ 来最大化目标函数 $J(\bth)$。
+
+\section{目标函数的等价改写}
+
+接下来我要做数学推导，把目标函数 $J$ 等价写成一种新的公式。这个新公式是 TRPO 最重要的公式，
+TRPO 的算法就是从这个公式来的。
+
+刚才我们复习了状态价值函数 $V_{\pi}(s)$，它可以写成：把策略网络 $\pi$ 与动作价值 $Q_{\pi}$ 相乘，
+然后关于所有动作 $a$ 求连加、消掉动作 $a$：
+\[
+V_{\pi}(s)=\sum_{a}\pi(a\mid s;\bth)\cdot Q_{\pi}(s,a).
+\]
+现在我们把圈出来的 $\pi(a\mid s;\bth)$ 这一项做一个变换，变成两项的乘积：把 $\pi(a\mid s;\tol)$
+放到分母上，然后在左边乘以同样的一项 $\pi(a\mid s;\tol)$，所以等式仍然成立：
+\[
+V_{\pi}(s)=\sum_{a}\pi(a\mid s;\tol)\cdot\frac{\pi(a\mid s;\bth)}{\pi(a\mid s;\tol)}\cdot Q_{\pi}(s,a).
+\]
+这里 $\pi(a\mid s;\tol)$ 的意思是策略网络里面的参数取旧的值 $\tol$。现在把这一项 $\pi(a\mid s;\tol)$
+看作是概率密度函数，那么整个连加就是对后面一项的期望，期望是关于动作 $A$ 求的：
+\[
+V_{\pi}(s)=\E_{A\sim\pi(\cdot\mid s;\tol)}\!\left[\frac{\pi(A\mid s;\bth)}{\pi(A\mid s;\tol)}\cdot Q_{\pi}(s,A)\right].
+\]
+期望里面就是上面圈出来的这一项：$\pi(A\mid s;\bth)$ 除以 $\pi(A\mid s;\tol)$，再乘以动作价值 $Q_{\pi}(s,A)$；
+期望是关于动作 $A$ 求的，$A$ 的概率密度函数是 $\pi$，里面的参数是旧的 $\tol$。这一步其实就是重要性采样的思想：
+本来求和的权重是新参数下的 $\pi(a\mid s;\bth)$，我们把它拆成「旧参数下的概率 $\pi(a\mid s;\tol)$」乘以
+「一个比值 $\pi(a\mid s;\bth)/\pi(a\mid s;\tol)$」，这样一来，期望就变成了关于旧策略 $\tol$ 的期望，
+而我们手头能拿来抽样的正好就是旧策略。
+
+刚才我们把状态价值函数 $V_{\pi}$ 做了等价变换，下面我们来处理目标函数 $J$。根据定义，$J(\bth)$ 等于状态价值
+$V_{\pi}$ 的期望，期望是关于状态 $S$ 求的，把 $S$ 看作随机变量。把状态价值 $V_{\pi}(S)$ 替换成刚才推导出的
+公式，于是得到这个「期望的期望」：
+\[
+J(\bth)=\E_{S}\bigl[V_{\pi}(S)\bigr]
+=\E_{S}\!\left[\;\E_{A}\!\left[\frac{\pi(A\mid S;\bth)}{\pi(A\mid S;\tol)}\cdot Q_{\pi}(S,A)\right]\right].
+\]
+里面这一项就是刚才推导出的、等于 $V_{\pi}(S)$ 的期望，它是关于动作 $A$ 求的，$A$ 的概率密度函数是当前的
+策略网络 $\pi(A\mid S;\tol)$。
+
+这个公式是 TRPO 中最重要的公式，TRPO 的算法就是从这个公式来的，别忘了这个公式，稍后我们还要用到它。
+
+\section{TRPO：把置信域思想用到策略学习}
+
+下面开始这节课的正题：Trust Region Policy Optimization，缩写是 TRPO。它是下面这篇 ICML 2015 年的论文
+提出的：
+
+\begin{quote}
+\small Schulman, Levine, Abbeel, Jordan, \& Moritz. \textit{Trust Region Policy Optimization}. In ICML, 2015.
+\end{quote}
+
+\noindent 刚才我讲了，置信域算法是数值优化领域中一类经典算法，这篇 ICML 论文很巧妙地把置信域算法用到了
+强化学习中，用来学习策略网络 $\pi$。TRPO 的这套推导虽然数学上稍微复杂一些，但思路是很清楚的：先把策略学习的
+目标函数 $J$ 写成期望，再用蒙特卡洛把这个期望近似成一个具体的函数 $\widetilde{L}$，最后在置信域里最大化
+$\widetilde{L}$ 来更新策略网络的参数。
+
+\subsection{为什么要用 TRPO}
+
+大家通常都是用策略梯度算法来学习策略网络的，策略梯度算法已经很成熟，那么为什么要用 TRPO 呢？
+策略梯度算法虽然快，但是表现不稳定。一方面是它对超参数的设置比较敏感，学习率的设置对结果影响很大；
+另一方面是策略梯度算法的随机性大，训练过程中算法的表现波动非常大，策略梯度算法的收敛曲线通常都会剧烈地
+上下波动。
+
+比起策略梯度算法，TRPO 的主要优点有两个：
+
+\begin{tcolorbox}[colback=gray!4,colframe=black!55,title=\textbf{Why TRPO?}]
+\begin{itemize}[leftmargin=1.6em,itemsep=3pt]
+  \item \textbf{More robust（更稳定）：}置信域算法对超参数的设置不太敏感，算法的收敛曲线也不会剧烈地上下波动。
+  \item \textbf{More sample efficient（样本效率更高）：}观测到同样数量的奖励，TRPO 能训练出更好的策略网络；
+  反过来说，观测到更少的奖励，就能达到跟策略梯度算法相同的表现。
+\end{itemize}
+\end{tcolorbox}
+
+\subsection{TRPO 算法流程概览}
+
+我先概括一下 TRPO 的算法流程。算法重复两步：
+
+\begin{tcolorbox}[colback=gray!4,colframe=black!55,title=\textbf{Overview of TRPO：重复两步}]
+\begin{enumerate}[leftmargin=2.4em,itemsep=4pt]
+  \item \textbf{Approximation：}给定 $\tol$，对目标函数 $J$ 做近似，构造出函数 $L(\bth\mid\tol)$，
+  使得在置信域里面（也就是在 $\tol$ 的邻域里面）$L$ 很接近目标函数 $J$。
+  \item \textbf{Maximization：}在置信域 $\Nbhd(\tol)$ 里面，寻找 $L$ 的最大值，把得到的最优解作为 $\bth$ 新的值：
+  \[
+  \tnew\;\leftarrow\;\operatorname*{arg\,max}_{\bth\in\Nbhd(\tol)}\;L(\bth\mid\tol).
+  \]
+\end{enumerate}
+\end{tcolorbox}
+
+\noindent 下面我具体讲解这两个步骤。
+
+\section{Step 1：Approximation}
+
+第一步是 approximation。以变量 $\bth$ 当前的值 $\tol$ 为基准，我们要对目标函数 $J$ 在 $\tol$ 处做近似。
+下面我要做数学推导，得出 $J$ 的近似。
+
+\subsection{从目标函数的期望形式出发}
+
+这是我们之前推导出的公式，它把目标函数 $J(\bth)$ 写成了期望的形式。我说过这是 TRPO 中最重要的公式，
+算法就是从这个公式来的：
+\[
+J(\bth)=\E_{S,A}\!\left[\frac{\pi(A\mid S;\bth)}{\pi(A\mid S;\tol)}\cdot Q_{\pi}(S,A)\right].
+\]
+这里的 $\bth$ 是优化变量，我们想要寻找 $\bth$，使得目标函数 $J(\bth)$ 最大化。这里的期望是关于状态 $S$ 和
+动作 $A$ 求的，把 $S$ 和 $A$ 都看作随机变量：
+
+\begin{itemize}[leftmargin=1.6em,itemsep=2pt]
+  \item 状态 $S$ 的随机性来自于\textbf{状态转移（state transition）}，状态转移是环境做的，我们不知道状态转移
+  函数；我们可以把智能体实际观测到的状态，看作是从环境中随机抽样得到的结果。
+  \item 动作 $A$ 的随机性来自于\textbf{策略网络} $\pi(A\mid S;\tol)$，智能体实际执行的动作，就是从策略网络
+  $\pi(A\mid S;\tol)$ 中随机抽样得到的。
+\end{itemize}
+
+\subsection{对期望做蒙特卡洛近似}
+
+我们已经把目标函数 $J$ 写成了期望的形式，下一步是对期望做蒙特卡洛近似。蒙特卡洛用随机样本来近似期望，
+而期望中的随机变量是状态 $S$ 和动作 $A$。想要做蒙特卡洛近似，我们要从环境中抽样状态 $S$，再根据策略网络
+$\pi(A\mid S;\tol)$ 抽样动作 $A$——其实就是让智能体跟环境交互，得到一条轨迹。轨迹是由实际观测到的状态 $s$、
+动作 $a$、奖励 $r$ 组成的，把轨迹记作
+\[
+s_1,a_1,r_1,\;s_2,a_2,r_2,\;\cdots,\;s_n,a_n,r_n.
+\]
+上面期望里面这一项是随机变量 $S$ 和 $A$ 的函数，把 $S$ 和 $A$ 替换成观测到的 $s_i$ 和 $a_i$，期望就近似成了
+下面这一项，它用到了实际观测到的状态 $s_i$ 和动作 $a_i$。如果一条轨迹上面有 $n$ 个观测，那么可以用 $n$ 项的
+均值来更好地近似期望，把这个均值记作 $L(\bth\mid\tol)$：
+\[
+L(\bth\mid\tol)=\frac{1}{n}\sum_{i=1}^{n}\frac{\pi(a_i\mid s_i;\bth)}{\pi(a_i\mid s_i;\tol)}\cdot Q_{\pi}(s_i,a_i).
+\]
+$L$ 就是目标函数 $J$ 的近似，它是基于 $n$ 个观测值、对期望的蒙特卡洛近似。在 $\tol$ 附近，$L$ 比较接近
+目标函数 $J$。
+
+\subsection{再对 $Q_\pi$ 做蒙特卡洛近似}
+
+然而到这一步为止，我们仍然无法对 $L$ 求最大化，原因在于 $L$ 里面的这一项 $Q_{\pi}$——它是动作价值函数，
+我们并不知道 $Q_{\pi}$ 函数是什么，所以下面还要对 $Q_{\pi}$ 做近似。
+
+我们让智能体玩一局游戏，从开头玩到末尾，一共走了 $n$ 步，记录下所有观测到的奖励 $r_1,r_2,r_3,\cdots,r_n$。
+把第 $i$ 时刻的折扣回报记作小 $u_i$，它等于从 $i$ 时刻开始所有奖励的加权和，从 $r_i$ 一直加到 $r_n$，
+权重取决于折扣率 $\gamma$，离当前越远的时刻权重越小：
+\[
+u_i=r_i+\gamma\cdot r_{i+1}+\gamma^{2}\cdot r_{i+2}+\cdots+\gamma^{\,n-i}\cdot r_n.
+\]
+以前课上讲过，动作价值 $Q_{\pi}$ 是折扣回报大 $U$ 的期望，既然 $u_i$ 是一次实际观测到的折扣回报，
+那么就可以拿观测到的小 $u$ 作为 $Q_{\pi}$ 的蒙特卡洛近似，把 $Q_{\pi}(s_i,a_i)$ 近似成 $u_i$：
+\[
+Q_{\pi}(s_i,a_i)\approx u_i.
+\]
+于是我们拿 $u_i$ 替换掉动作价值 $Q_{\pi}(s_i,a_i)$，然后就有了下面的公式，把它记作 $\widetilde{L}$，
+它是对目标函数 $J$ 的进一步的近似：
+\[
+\widetilde{L}(\bth\mid\tol)=\frac{1}{n}\sum_{i=1}^{n}\frac{\pi(a_i\mid s_i;\bth)}{\pi(a_i\mid s_i;\tol)}\cdot u_i.
+\]
+
+我们终于推导出了 TRPO 的第一步 Approximation：目标函数 $J$ 被近似成了函数 $\widetilde{L}$。$\widetilde{L}$
+的变量是 $\bth$，它还基于旧的变量 $\tol$，也基于观测到的 $n$ 组 $s_i,a_i,u_i$。在 $\tol$ 附近，$\widetilde{L}$
+比较接近目标函数 $J$。
+
+\section{Step 2：Maximization}
+
+刚才推导出了 TRPO 的第一步 approximation，下面推导 TRPO 的第二步 maximization。这一步很好理解，
+就是对刚刚推导出的近似函数 $\widetilde{L}$ 关于变量 $\bth$ 求最大化，把求得的解作为变量 $\bth$ 新的值。
+这个最大化问题是带约束条件的，要求最大化问题的解 $\tnew$ 必须在置信域里面，也就是在 $\tol$ 的邻域里面，
+求出的解 $\tnew$ 不能离 $\tol$ 太远：
+\[
+\tnew\;\leftarrow\;\operatorname*{arg\,max}_{\bth}\;\widetilde{L}(\bth\mid\tol);
+\qquad\text{s.t.}\quad \bth\in\Nbhd(\tol).
+\]
+
+\subsection{为什么需要约束条件}
+
+为什么需要这个约束条件呢？即使第一步近似做得不好，或者是第二步的最大化做得不好，有了这个约束，
+新的解 $\tnew$ 也不会离旧的解 $\tol$ 太远，不至于让 $\bth$ 变得太糟糕。这个约束条件可以避免「步子迈得太大」，
+把整个训练带偏，让算法每一步都比较稳。这也正是 TRPO 比策略梯度更稳定的关键：策略梯度一步走多远由学习率决定，
+学习率没调好就可能一步走过头；而 TRPO 用置信域约束死死地把每一步限制在 $\tol$ 的邻域里，从根本上避免了走过头。
+
+\subsection{两种衡量距离的方法}
+
+这个约束条件只是泛泛地说「不能让 $\bth$ 新的值离旧的值 $\tol$ 太远」，但具体该怎么样衡量两者的距离呢？
+有很多种不同的方法，我只介绍两种。
+
+\begin{tcolorbox}[colback=gray!4,colframe=black!55,title=\textbf{置信域约束 $\bth\in\Nbhd(\tol)$ 的两种写法}]
+\begin{itemize}[leftmargin=1.6em,itemsep=6pt]
+  \item \textbf{Option 1（二范数距离）：}最简单的是用 $\bth$ 和 $\tol$ 的二范数距离，要求距离不能超过 $\Delta$：
+  \[
+  \bigl\|\bth-\tol\bigr\|\;<\;\Delta.
+  \]
+  也就是说 $\bth$ 必须落在以 $\tol$ 为球心、以 $\Delta$ 为半径的球里面。
+  \item \textbf{Option 2（KL 散度）：}第二种方法是用 KL divergence 来衡量 $\bth$ 与 $\tol$ 的距离：
+  \[
+  \frac{1}{n}\sum_{i=1}^{n}\mathrm{KL}\bigl[\,\pi(\cdot\mid s_i;\tol)\;\big\|\;\pi(\cdot\mid s_i;\bth)\,\bigr]\;<\;\Delta.
+  \]
+\end{itemize}
+\end{tcolorbox}
+
+\noindent 这两种写法衡量距离的角度不一样：Option 1 直接看参数向量本身的距离，$\bth$ 和 $\tol$ 作为两个向量，
+它们的二范数距离不能超过 $\Delta$；Option 2 则不看参数本身，而是看参数所决定的策略——也就是看两个策略网络
+输出的概率分布差多少。你不懂 KL divergence 也没关系，你只需要知道 KL divergence 的作用是衡量两个概率分布的距离：
+两个概率分布区别越大，它们的 KL divergence 就越大。策略网络 $\pi$ 的输出就是个概率分布，用不同的参数，
+$\pi$ 输出的概率分布就不一样：一个用 $\tol$ 做参数，另一个用 $\bth$ 做参数。如果 $\bth$ 越接近 $\tol$，
+那么两个 $\pi$ 输出的概率分布就会越接近，KL divergence 就会越小。所以用 KL divergence 的目的，
+也是鼓励新的参数 $\bth$ 不要离旧的参数 $\tol$ 太远，让新的参数 $\bth$ 落在 $\tol$ 的邻域里面。
+
+好，现在我们已经完成了 TRPO 的全部数学推导。
+
+\section{TRPO 算法小结}
+
+下面我总结一下 TRPO 算法。TRPO 实际上是这么做的：
+
+\begin{tcolorbox}[colback=gray!4,colframe=black!55,title=\textbf{TRPO：Summary（一轮外层循环）}]
+\begin{enumerate}[leftmargin=2.4em,itemsep=5pt]
+  \item 用策略网络 $\pi(\cdot\mid s;\tol)$ 控制智能体玩一局游戏，从头一直玩到尾，策略网络的参数是旧的
+  变量 $\tol$。把观测到的轨迹记作
+  \[
+  s_1,a_1,r_1,\;s_2,a_2,r_2,\;\cdots,\;s_n,a_n,r_n.
+  \]
+  我要强调的是：对于这一局游戏，从头到尾都没有更新过策略网络的参数，参数一直都是 $\tol$。
+  \item 对 $i=1,\cdots,n$，计算折扣回报 $u_i$。一共走了 $n$ 步，那么就有 $n$ 个回报：
+  \[
+  u_i=\sum_{k=i}^{n}\gamma^{\,k-i}\cdot r_k.
+  \]
+  \item \textbf{Approximation（做近似）：}基于观测到的状态 $s_i$、动作 $a_i$、回报 $u_i$，构造
+  $\dfrac{\pi(a_i\mid s_i;\bth)}{\pi(a_i\mid s_i;\tol)}\cdot u_i$，再对所有的 $i$ 从 $1$ 到 $n$ 求平均，
+  把它记作 $\widetilde{L}(\bth\mid\tol)$，这就是对目标函数 $J$ 的一个近似：
+  \[
+  \widetilde{L}(\bth\mid\tol)=\frac{1}{n}\sum_{i=1}^{n}\frac{\pi(a_i\mid s_i;\bth)}{\pi(a_i\mid s_i;\tol)}\cdot u_i.
+  \]
+  \item \textbf{Maximization（最大化）：}拿 $\widetilde{L}$ 代替目标函数 $J$，对 $\widetilde{L}$ 关于 $\bth$ 求最大化。
+  这是个带约束的优化问题，变量 $\bth$ 必须在旧的值 $\tol$ 的邻域里，这样可以保证 TRPO 一步不会走太远：
+  \[
+  \tnew\;\leftarrow\;\operatorname*{arg\,max}_{\bth}\;\widetilde{L}(\bth\mid\tol);
+  \qquad\text{s.t.}\quad \bigl\|\bth-\tol\bigr\|<\Delta.
+  \]
+  这里的约束是让变量 $\bth$ 在以 $\tol$ 为球心、以 $\Delta$ 为半径的球里面；当然也可以用其他的约束条件，
+  比如让两个策略网络的 KL divergence 小于 $\Delta$。
+\end{enumerate}
+\end{tcolorbox}
+
+\noindent 注意，上面这只是一轮循环：一轮循环玩一局游戏，对策略网络参数 $\bth$ 做一轮更新；需要重复这个过程，
+做很多轮循环，才能得到一个好的策略网络。
+
+\subsection{内层循环与超参数}
+
+上面这四步是外层循环，其实还有内层循环。第四步 maximization 需要求解一个优化问题，解这个优化问题需要做
+很多轮内层循环。对于这样带不等式约束的问题，通常用梯度投影算法来求解。求解这个问题纯粹是数值优化的范畴，
+跟强化学习没有关系。你可以这么理解：只要把这样一个优化模型写出来，翻一翻优化的教科书和论文，
+总能找到算法求解这个问题，所以我就不具体讲解优化算法了，不然得讲更多数学。
+
+关于超参数：算法第一、二、三步没有需要调的超参数；算法第四步需要一个内循环，用梯度投影等算法来求解这个
+优化问题。第四步有两个超参数，一个是梯度下降的步长，另一个是置信域的半径，也就是 $\Delta$。
+这两个超参数对算法的影响不大——即使超参数设置得不好、第四步的优化问题求解得不够好，也没有关系，
+也不太影响 TRPO 的表现。
+
+\section{Policy Gradient 与 TRPO 的对比}
+
+最后对比一下 policy gradient（策略梯度）和 TRPO 这两类算法。
+
+\begin{tcolorbox}[colback=gray!4,colframe=black!55,title=\textbf{Policy Gradient versus TRPO}]
+\begin{itemize}[leftmargin=1.6em,itemsep=4pt]
+  \item 它们都是策略学习（policy-based reinforcement learning），目的都是学习策略网络 $\pi$，
+  而且它们的目标函数是一样的，都是
+  \[
+  J(\bth)=\E_{S}\bigl[V_{\pi}(S)\bigr].
+  \]
+  \item 策略梯度和 TRPO 的区别在于：用不同的算法来最大化目标函数 $J(\bth)$。
+  \item 策略梯度算法的本质是\textbf{随机梯度上升}，用梯度的蒙特卡洛近似来更新 $\bth$。
+  \item TRPO 的本质是\textbf{置信域算法}，不断重复 approximation 和 maximization 这两步。
+\end{itemize}
+\end{tcolorbox}
+
+\noindent TRPO 的一个优点是更稳定：收敛曲线不会剧烈波动，而且算法对学习率的设置不太敏感。另一个优点是
+sample efficiency（样本效率高）：观测到更少的奖励，就能达到跟策略梯度算法相同的表现。
+
+总的来说，TRPO 和策略梯度想做的事情是同一件——最大化同一个目标函数 $J(\bth)$、学到同一种策略网络 $\pi$，
+区别只在于最大化用的数值算法不同，而正是这个不同，让 TRPO 在稳定性和样本效率上都胜过了普通的策略梯度。
+这节课就讲到这里，感谢大家观看。课件的地址在视频下面的信息区。
+
+\end{document}

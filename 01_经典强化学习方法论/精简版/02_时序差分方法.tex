@@ -1,0 +1,356 @@
+% !TEX program = xelatex
+\documentclass[11pt]{ctexart}
+\input{preamble.tex}
+\usepackage[most]{tcolorbox}
+\usepackage{hyperref}
+\hypersetup{hidelinks}
+\newcommand{\eps}{\varepsilon}
+\newcommand{\amax}{\mathop{\arg\max}}
+
+\title{\textbf{强化学习讲义（精简复习版）：时序差分方法}}
+\author{整理自 shuhuai008《强化学习》系列}
+\date{}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+\noindent \textbf{时序差分（Temporal-Difference, TD）}是基于价值函数的三大基础方法之一。
+三者各有侧重：\textbf{DP} 自举（bootstrapping）但需动态特性 $p$ 已知；\textbf{MC} 采样但须走完整幕才能更新；
+\textbf{TD} 两者兼采——既像 MC 靠采样、不需 $p$，又像 DP 靠自举、走一步即更新。
+全章脉络：TD(0) 策略评估与 TD 误差 $\delta_t$ $\to$ 同轨控制 SARSA $\to$ 离轨控制 Q-Learning $\to$ 期望 SARSA。
+全程贯穿一个篮球比赛的例子。本版为复习用紧凑版，保留全部公式、定义、算法框与关键推导。
+\end{abstract}
+
+\tableofcontents
+\bigskip
+
+%==================================================================
+\section{时序差分策略评估（TD Prediction）}
+%==================================================================
+
+\subsection{三大类方法与价值函数的三种写法}
+
+基于价值函数的三大基础方法：\textbf{DP（动态规划）、MC（蒙特卡洛）、TD（时序差分）}。
+同一价值函数 $V_\pi(s)$ 的三种等价写法，恰好对应三种方法各自盯住的\textbf{优化目标}：
+\begin{align}
+V_\pi(s)
+&= \E_\pi\!\left[\,G_t \mid S_t=s\,\right] \tag{MC}\label{eq:mc}\\
+&= \E_\pi\!\left[\,R_{t+1}+\gamma\,V_\pi(S_{t+1}) \mid S_t=s\,\right] \tag{TD}\label{eq:td}\\
+&= \sum_{a}\pi(a\mid s)\sum_{s',r} p(s',r\mid s,a)\,\bigl(r+\gamma\,V_\pi(s')\bigr). \tag{DP}\label{eq:dp}
+\end{align}
+
+\paragraph{DP——自举。}
+把 \eqref{eq:dp} 视为贝尔曼期望方程（不动点方程），由不动点定理构造序列 $\{V_k\}\to V_\pi$，迭代式为
+\[
+V_{k+1}(s)=\sum_{a}\pi(a\mid s)\sum_{s',r} p(s',r\mid s,a)\,\bigl(r+\gamma\,V_k(s')\bigr).
+\]
+求 $V_{k+1}$ 时依赖上一轮 $V_k$（把各状态值“组装”出新值），\textbf{自己依赖自己}即\textbf{自举}。
+缺点：必须\textbf{已知动态特性 $p$}。
+
+\paragraph{MC——采样。}
+直接优化定义 $V_\pi(s)=\E_\pi[G_t\mid S_t=s]$，用样本均值逼近期望（依据大数定律），故特点是\textbf{采样}。
+其中
+\[
+G_t=R_{t+1}+\gamma R_{t+2}+\cdots+\gamma^{T-t-1}R_{T},
+\]
+必须\textbf{走完整幕}才能算出 $G_t$。采用增量更新（走一幕、更一次）：
+\[
+V(S_t)\ \leftarrow\ V(S_t)+\alpha\,\bigl(G_t-V(S_t)\bigr),
+\]
+其中 $\alpha$ 是\textbf{步长}（加权平均里的比例因子），控制朝正确方向调整的幅度。缺点：\textbf{更新延迟}（须等到 $T$ 时刻）。
+
+\subsection{TD(0)：只走一步，克服更新延迟}
+
+TD(0) 只走一步：从 $S_t$ 走一步得 $R_{t+1}$ 并进入 $S_{t+1}$，随后\textbf{不再往下走}，
+直接从内存中的 $V$ 表取出 $V(S_{t+1})$ 作自举。于是：
+
+\begin{tcolorbox}[colback=red!4!white,colframe=red!60!black,title=\textbf{TD(0) 策略评估更新式}]
+\[
+V(S_t)\ \leftarrow\ V(S_t)+\alpha\,\bigl[\,R_{t+1}+\gamma\,V(S_{t+1})-V(S_t)\,\bigr].
+\]
+其中 $R_{t+1}+\gamma\,V(S_{t+1})$ 为 \textbf{TD 目标（TD target）}；方括号整体
+\[
+\delta_t \;\triangleq\; R_{t+1}+\gamma\,V(S_{t+1})-V(S_t)
+\]
+为 \textbf{TD 误差（TD error）}。更新式可简记为 $V(S_t)\leftarrow V(S_t)+\alpha\,\delta_t$。
+\end{tcolorbox}
+
+与 MC 对比：TD 不过是把 MC 里\textbf{要走完整幕才能算的 $G_t$，替换成只走一步就能拿到的 $R_{t+1}+\gamma V(S_{t+1})$}，
+从而\textbf{实时更新}。它盯住的目标对象即 \eqref{eq:td} 行。
+
+\paragraph{三者对照。}
+\begin{center}
+\begin{tabular}{c|c|c|c}
+\hline
+ & \textbf{DP} & \textbf{MC} & \textbf{TD} \\
+\hline
+盯住的形式 & \eqref{eq:dp}（全展开） & \eqref{eq:mc}（$G_t$ 期望） & \eqref{eq:td}（一步自举）\\
+是否采样 & 否（用 $p$ 求期望） & \textbf{是} & \textbf{是}\\
+是否自举 & \textbf{是} & 否（用真实 $G_t$） & \textbf{是}\\
+需要 $p$ 已知 & 是 & 否 & 否\\
+更新时机 & 扫全部状态 & 走完整幕之后 & 走一步即可\\
+\hline
+\end{tabular}
+\end{center}
+一句话：\textbf{DP 自举、MC 采样，TD 两者兼采——既靠采样（不需 $p$）、又靠自举（不必等整幕）}。
+
+\subsection{贯穿全章的篮球例子}
+
+以\textbf{后卫第一人称}视角观察篮球比赛，每时每刻处于不同状态。
+
+\begin{center}
+\begin{tikzpicture}[scale=0.8]
+  \draw[thick] (0,0) rectangle (8,4.4);
+  \draw[thick] (4,0) -- (4,4.4);
+  \draw[thick] (4,2.2) circle (0.6);
+  \fill (4,2.2) circle (1.2pt);
+  \draw[thick] (0,1.4) rectangle (1.6,3.0);
+  \draw[thick] (1.6,1.15) arc (-55:55:1.05);
+  \fill[red] (0.9,2.2) circle (3pt);
+  \draw[thick] (6.4,1.4) rectangle (8,3.0);
+  \draw[thick] (6.4,3.25) arc (125:235:1.05);
+  \fill[red] (7.1,2.2) circle (3pt);
+\end{tikzpicture}
+\end{center}
+
+\textbf{五个状态}（球权归属是关键区分）：
+\begin{itemize}[leftmargin=2.2em,itemsep=1pt]
+\item \textbf{跳球态}：争球，控制权未定（开场亦属此）。
+\item \textbf{篮板态}：投篮未进、球在筐上弹，球权不属任何一方。
+\item \textbf{持球进攻态}：我方进攻且球在我手。
+\item \textbf{无球进攻态}：我方进攻但球在队友手（动作不同，故拆出）。
+\item \textbf{防守态}：球在对方手里。
+\end{itemize}
+\[
+\S=\{\text{跳球态},\ \text{篮板态},\ \text{持球进攻态},\ \text{无球进攻态},\ \text{防守态}\}.
+\]
+\textbf{六个动作}（抢/断、挡/拆均为简化合并）：
+\[
+\A=\{\text{抢断},\ \text{运球},\ \text{投球},\ \text{挡拆},\ \text{传球},\ \text{盖帽}\}.
+\]
+随时间展开形成轨迹，与时间线对应：
+\[
+\cdots\ S_t\ A_t\ R_{t+1}\ S_{t+1}\ A_{t+1}\ \cdots\ R_T\ S_T,
+\]
+从 $t$ 往后累加折扣收益即回报 $G_t$。
+
+%==================================================================
+\section{同轨策略 TD 控制：SARSA}
+%==================================================================
+
+\subsection{从评估到控制：把 $V$ 换成 $Q$}
+
+策略评估中 TD(0) 更新 $V$（拆出采样与自举两项）：
+\begin{equation}\label{eq:vtd}
+V(S_t)\;\leftarrow\; V(S_t)+\alpha\Bigl(\,\underbrace{R_{t+1}}_{\text{采样}}+\gamma\,\underbrace{V(S_{t+1})}_{\text{自举}}-V(S_t)\,\Bigr).
+\end{equation}
+做\textbf{控制}时，用 $V$ 不足以做策略改进，须改用动作价值 $Q$。
+
+\paragraph{例子设定。}
+设场外教练实时同步策略，\textbf{教练策略即行动策略 $b$}，且 $b$ 是\textbf{软性（随机）策略}（各动作都有概率，相对保守）。
+设当前 $S_t=S_3$（持球进攻态），按 $b$ 采样选中 $A_3$（投球）并\textbf{真的执行}，得 $R_{t+1}=2$，进入 $S_{t+1}=S_5$（防守态）：
+\begin{center}
+\renewcommand{\arraystretch}{1.3}
+\begin{tabular}{|c|c|c|c|c|c|c|c|}
+\hline
+$\cdots$ & $S_t$ & $A_t$ & $R_{t+1}$ & $S_{t+1}$ & $A_{t+1}$ & $R_T$ & $S_T$\\
+\hline
+& $S_3$ & $A_3$ & $2$ & $S_5$ & $A_6$ & & \\
+\hline
+\end{tabular}
+\end{center}
+
+\subsection{关键一步：多“想”一步但不执行}
+
+到 $S_{t+1}=S_5$ 后，\textbf{再按行动策略 $b$ 采样出一个新动作 $A_{t+1}$}（防守态下 $b$ 给 $a_1$ 抢断 0.4、$a_6$ 盖帽 0.6，设采出 $A_6$），
+但\textbf{只在大脑中走、并不真的执行}，故 $R_{t+2}$ 不会产生，到此为止。随后仍用\textbf{自举}思想，把 $V$ 式 \eqref{eq:vtd} 原样改成 $Q$：
+
+\begin{tcolorbox}[colback=gray!4,colframe=black!55,title=\textbf{SARSA 更新式（对动作价值函数）}]
+\begin{equation}\label{eq:sarsa}
+Q(S_t,A_t)\;\leftarrow\; Q(S_t,A_t)+\alpha\Bigl(\,R_{t+1}+\gamma\,Q(S_{t+1},A_{t+1})-Q(S_t,A_t)\,\Bigr).
+\end{equation}
+\end{tcolorbox}
+
+\eqref{eq:sarsa} 与 \eqref{eq:vtd} 几乎一样，只是 $V\to Q$、状态$\to$状态-动作对。妙处：$A_{t+1}$ 是\textbf{按教练策略 $b$ 选出但不执行}。
+名字来自更新用到的五元组：
+\[
+\underbrace{S_t}_{\text{S}}\,,\ \underbrace{A_t}_{\text{A}}\,,\ \underbrace{R_{t+1}}_{\text{R}}\,,\ \underbrace{S_{t+1}}_{\text{S}}\,,\ \underbrace{A_{t+1}}_{\text{A}}\ \Longrightarrow\ \textbf{S\,A\,R\,S\,A}.
+\]
+
+\subsection{为什么是“同轨”}
+
+更新式中 $Q(S_{t+1},A_{t+1})$ 里的 $A_{t+1}$ 是从教练策略 $b$ 中蹦出来的；
+而目标策略 $\pi$ 又是从 $Q$ 按贪心（如 $\eps$-贪心）导出。
+即\textbf{待更新的 $Q$（带着目标策略 $\pi$）与采样用的行为策略 $b$ 是同一个}：
+行为与目标策略合二为一，既负责采样、又是被改进对象，这就是\textbf{同轨（on-policy）}。
+
+\begin{tcolorbox}[colback=gray!4,colframe=black!55,title=\textbf{SARSA：同轨 TD 控制（一步更新）},breakable]
+给定步长 $\alpha\in(0,1]$、折扣 $\gamma$、由 $Q$ 导出的 $\eps$-贪心策略：
+\begin{enumerate}[leftmargin=2.2em,itemsep=1pt]
+  \item 初始化所有 $Q(s,a)$（终止态 $Q(\text{terminal},\cdot)=0$）。
+  \item 每一幕：初始化 $S$；由 $\eps$-贪心策略从 $S$ 选 $A$。
+  \item 该幕每一步：
+    \begin{enumerate}[leftmargin=1.6em,label=(\alph*),itemsep=0pt]
+      \item 真的执行 $A$，观察 $R$ 与下一状态 $S'$；
+      \item 由\emph{同一}策略从 $S'$ 选 $A'$（只“想”、用于更新，不立刻执行）；
+      \item $Q(S,A)\leftarrow Q(S,A)+\alpha\bigl(R+\gamma\,Q(S',A')-Q(S,A)\bigr)$；
+      \item $S\leftarrow S'$，$A\leftarrow A'$。
+    \end{enumerate}
+  \item 直到 $S$ 为终止态。
+\end{enumerate}
+要点：采样的行为策略与被改进的目标策略是\textbf{同一个} $\eps$-贪心策略，故\emph{同轨}。
+\end{tcolorbox}
+
+%==================================================================
+\section{离轨策略 TD 控制：Q-Learning}
+%==================================================================
+
+\subsection{完全抛开教练，按自己贪心走}
+
+Q-Learning 与 SARSA 操作上几乎一样（同样只走一步、更新式相似），但想法相反：
+到 $S_{t+1}=S_5$（防守态）后\textbf{完全抛开教练策略 $b$、不再按 $b$ 采样}，
+而是认为自己 Q-Table 经验丰富、各状态都有值，直接用\textbf{另一个贪心策略 $\pi$}：
+\[
+\pi(S_{t+1})=\argmax_{a} Q(S_{t+1},a).
+\]
+设 $Q(S_5,a_1)=100,\ Q(S_5,a_6)=99$，则贪心地选 $a_1$。
+
+\paragraph{一定是离轨：$\pi\neq b$。}
+$b$ 是软性（随机）策略，而 $\pi$ 在 $S_{t+1}$ 处是\textbf{确定性策略}（必选 $a_1$），二者不同，故必为\textbf{离轨（off-policy）}。
+
+\subsection{更新式推导：从 $a^*$ 到 $\max_a Q$}
+
+设贪心选出的动作 $a^*=\pi(S_{t+1})=\argmax_a Q(S_{t+1},a)$，其对应 $Q$ 值为
+\begin{align}
+Q(S_{t+1},a^*)
+&= Q\!\left(S_{t+1},\ \argmax_{a} Q(S_{t+1},a)\right)= \max_{a} Q(S_{t+1},a),
+\end{align}
+即按 $\arg\max$ 定义把 $\max$ 提到外面。于是：
+
+\begin{tcolorbox}[colback=red!4,colframe=red!55!black,title=\textbf{Q-Learning：离轨 TD 控制更新式}]
+\[
+Q(S_t,A_t)\leftarrow Q(S_t,A_t)+\alpha\Bigl[\,R_{t+1}+\gamma\,\max_{a} Q(S_{t+1},a)-Q(S_t,A_t)\,\Bigr].
+\]
+\end{tcolorbox}
+与 SARSA 唯一差别：$\gamma$ 后的一项由 $Q(S_{t+1},A_{t+1})$（采样）变为 $\max_a Q(S_{t+1},a)$（贪心假想）。
+
+\subsection{对比：SARSA 稳重，Q-Learning 激进}
+
+\begin{center}
+\begin{tikzpicture}[font=\small,node distance=3mm]
+\node[draw,rounded corners,fill=blue!5,align=center,minimum width=8.4cm] (sa)
+ {\textbf{SARSA（同轨 on-policy）}\quad $\gamma\,Q(S_{t+1},A_{t+1})$，\ $A_{t+1}\sim b$（真采样）\quad 相对\textbf{稳重/保守}};
+\node[draw,rounded corners,fill=red!5,align=center,minimum width=8.4cm,below=of sa] (ql)
+ {\textbf{Q-Learning（离轨 off-policy）}\quad $\gamma\,\max_a Q(S_{t+1},a)$（脑中假想）\quad 相对\textbf{激进}};
+\end{tikzpicture}
+\end{center}
+SARSA 的 $A_{t+1}$ 来自教练策略故\textbf{稳重}；Q-Learning 不参考教练、自己在脑中假想出 $\max_a Q$，故\textbf{激进}。
+
+%==================================================================
+\section{期望 SARSA（Expected SARSA）}
+%==================================================================
+
+\subsection{三种方法在同一轨迹上的对照}
+
+仍用篮球例子，设 $S_{t+1}=S_5$（防守态），终结态记 $S_6$。同一条采样轨迹上看“下一步”取法：
+\[
+\begin{array}{c|ccccccc}
+ & S_t & A_t & R_{t+1} & S_{t+1} & A_{t+1} & \cdots & R_T\ \ S_T\\\hline
+\text{MC} & S_5 & a_3 & 2 & S_5 & a_4 & \cdots & 3\quad S_6\\
+\text{SARSA} & S_5 & a_3 & 2 & S_5 & a_6 & & \\
+\text{Q-Learning} & S_5 & a_3 & 2 & S_5 & a_1 & & \\
+\text{期望 SARSA} & S_5 & a_3 & 2 & S_5 & & & \\
+\end{array}
+\]
+教练行动策略 $b$ 与 Q-table：
+\begin{center}
+\begin{tabular}{|c|c|c|}\hline
+\multicolumn{3}{|c|}{\textbf{教练（行动策略 $b$）}}\\\hline
+$S$ & $A$ & $P_b$\\\hline
+$S_5$ & $a_1$（抢断） & $0.7$\\\hline
+$S_5$ & $a_6$（盖帽） & $0.3$\\\hline
+\end{tabular}\qquad
+\begin{tabular}{|c|c|c|}\hline
+\multicolumn{3}{|c|}{\textbf{Q-table}}\\\hline
+$S$ & $A$ & $Q(S,A)$\\\hline
+$S_5$ & $a_1$ & $100$\\\hline
+$S_5$ & $a_6$ & $99$\\\hline
+\end{tabular}
+\end{center}
+\begin{itemize}[leftmargin=2.2em,itemsep=1pt]
+\item \textbf{MC}：老实采完整条轨迹（求出 $R_{t+1}\cdots R_T$）。
+\item \textbf{SARSA}：按 $b$ 采样得 $a_6$，更新用 $Q(S_5,a_6)=99$。
+\item \textbf{Q-Learning}：抛开 $b$、贪心取 $a_1$，更新用 $\max_a Q(S_5,a)=100$。
+\end{itemize}
+
+\paragraph{TD 更新式族对照。}
+\begin{align}
+V&:\quad V(S_t)\leftarrow V(S_t)+\alpha\bigl(R_{t+1}+\gamma\,V(S_{t+1})-V(S_t)\bigr),\\
+\textcolor{blue}{\text{SARSA}}&:\quad Q(S_t,A_t)\leftarrow Q(S_t,A_t)+\alpha\bigl(R_{t+1}+\gamma\,Q(S_{t+1},A_{t+1})-Q(S_t,A_t)\bigr),\\
+\textcolor{green!55!black}{\text{Q-Learning}}&:\quad Q(S_t,A_t)\leftarrow Q(S_t,A_t)+\alpha\bigl(R_{t+1}+\gamma\,\max_a Q(S_{t+1},a)-Q(S_t,A_t)\bigr).
+\end{align}
+
+\subsection{期望 SARSA：用期望替代单次采样}
+
+两极端：Q-Learning 完全不听教练（贪心），SARSA 听教练采出一个具体样本。
+期望 SARSA 折衷：\textbf{仍参考教练策略 $b$ 的概率分布，但不采那一个具体样本}，
+而是对 $S_{t+1}$ 那一排 $Q$ 按 $b$ 做\textbf{概率加权平均（求期望）}。本例更新值为 $100\times0.7+99\times0.3$。
+
+\begin{tcolorbox}[colback=red!4,colframe=red!55!black,title=\textbf{期望 SARSA 更新式}]
+\[
+Q(S_t,A_t)\leftarrow Q(S_t,A_t)+\alpha\Bigl(R_{t+1}+\gamma\,\E_b\!\bigl[\,Q(S_{t+1},a)\mid S_{t+1}\,\bigr]-Q(S_t,A_t)\Bigr).
+\]
+\end{tcolorbox}
+逐项：前部与 SARSA 同；$\gamma$ 后改为关于行动策略 $b$ 的条件分布 $(a\mid S_{t+1})$ 对 $Q$ \textbf{求期望}（故轨迹表中 $A_{t+1}$ 一格空着，不采具体样本）。
+
+\subsection{同轨默认；目标策略取贪心则退化为 Q-Learning}
+
+\begin{tcolorbox}[colback=red!4,colframe=red!55!black,title=\textbf{(1) 默认 $\pi=b$，同轨}]
+做期望所用即行为（采样）策略 $b$，目标策略 $\pi$ 与之相同，故为\textbf{普通期望 SARSA（同轨）}。此时 $\E_b=\E_\pi$。
+\end{tcolorbox}
+
+若改用\textbf{贪心目标策略} $\pi\neq b$，则离轨。设
+\[
+\pi(S_{t+1})=\amax_{a} Q(S_{t+1},a)\triangleq a^{*},\qquad
+\pi(a\mid S_{t+1})=\begin{cases}1,&a=a^{*},\\0,&\text{otherwise.}\end{cases}
+\]
+把确定性策略写成退化随机策略，概率为 0 的项消失：
+\begin{align}
+\E_\pi\!\bigl[\,Q(S_{t+1},a)\mid S_{t+1}\,\bigr]= Q(S_{t+1},a^{*})= \max_{a} Q(S_{t+1},a).
+\end{align}
+
+\begin{tcolorbox}[colback=red!4,colframe=red!55!black,title=\textbf{(2) 贪心目标策略 $\Rightarrow$ 退化为 Q-Learning（离轨）}]
+期望项收缩为 $\max_a Q(S_{t+1},a)$，于是期望 SARSA 更新式
+\[
+Q(S_t,A_t)\leftarrow Q(S_t,A_t)+\alpha\Bigl(R_{t+1}+\gamma\,\E_\pi[\,Q(S_{t+1},a)\mid S_{t+1}\,]-Q(S_t,A_t)\Bigr)
+\]
+\textbf{一模一样地变成 Q-Learning}：
+\[
+Q(S_t,A_t)\leftarrow Q(S_t,A_t)+\alpha\Bigl(R_{t+1}+\gamma\,\max_a Q(S_{t+1},a)-Q(S_t,A_t)\Bigr).
+\]
+\end{tcolorbox}
+即：期望 SARSA 同轨时是普通期望 SARSA，离轨（目标策略贪心）时退化为 Q-Learning。换言之 \textbf{Q-Learning 是期望 SARSA 的一个特例}。
+
+\subsection{结论与本章小结}
+
+期望 SARSA 是\textbf{折衷}：既可用教练策略 $b$、也可用自己的目标策略 $\pi$ 做期望，地位介于 SARSA 与 Q-Learning 之间，可集二者之长。
+
+\begin{center}
+\begin{tikzpicture}[>=Stealth,node distance=1cm]
+  \node[draw,rounded corners,fill=blue!8] (sarsa) {SARSA（采样下一动作）};
+  \node[draw,rounded corners,fill=red!8,right=2.0cm of sarsa] (exp) {期望 SARSA（折衷）};
+  \node[draw,rounded corners,fill=green!10,right=2.0cm of exp] (q) {Q-Learning（贪心）};
+  \draw[<->] (sarsa) -- (exp);
+  \draw[<->] (exp) -- (q);
+\end{tikzpicture}
+\end{center}
+相比 SARSA 只采单一 $A_{t+1}$ 样本，期望 SARSA 用\textbf{期望（加权平均）替代单点采样}，\textbf{消掉单次随机采样的方差}——这是它相对 SARSA 的好处。
+
+\paragraph{全章回顾。}
+DP（自举）、MC（采样）对照引出 TD(0) 策略评估
+$V(S_t)\leftarrow V(S_t)+\alpha[R_{t+1}+\gamma V(S_{t+1})-V(S_t)]$ 与 TD 误差 $\delta_t$；
+$V$ 推广到 $Q$ 得同轨 SARSA；下一步取贪心 $\max$ 得离轨 Q-Learning；
+最后期望 SARSA 按策略对 $Q$ 求期望以消方差，并以 Q-Learning 为其特例。本章重在理解算法合理性，未涉收敛性证明。
+
+\end{document}

@@ -1,0 +1,337 @@
+% !TEX program = xelatex
+\documentclass[11pt]{ctexart}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{geometry}
+\geometry{a4paper,margin=2.4cm}
+\usepackage{enumitem}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,shapes.geometric,shapes.symbols,calc}
+\usepackage[most]{tcolorbox}
+
+\newcommand{\E}{\mathbb{E}}
+\renewcommand{\S}{\mathcal{S}}
+\newcommand{\A}{\mathcal{A}}
+\newcommand{\R}{\mathcal{R}}
+
+\title{\textbf{深度强化学习基础（4/5）——Actor-Critic Methods}}
+\author{整理自 王树森《深度强化学习基础》系列}
+\date{}
+
+\begin{document}
+\maketitle
+
+\begin{quote}
+\small\itshape 这节课讲 Actor-Critic 方法。Actor 是策略网络，用来控制 agent 运动，你可以把它看作是运动员；
+Critic 是价值网络，用来给动作打分，你可以把 critic 看作是裁判。
+这节课的内容就是：构造这两个神经网络，然后通过环境给的奖励来学习这两个网络。
+前面两节课分别讲了 value-based methods（价值学习）和 policy-based methods（策略学习），
+这节课讲 actor-critic 方法，把价值学习和策略学习结合起来。
+\end{quote}
+
+\section{价值网络与策略网络：从状态价值函数说起}
+
+我们首先来看一下，怎么样构造 value network 价值网络和 policy network 策略网络。
+首先回顾一下 state-value function 状态价值函数 $V_\pi$，它是动作价值函数 $Q_\pi$ 的期望。
+如果动作是离散的，$V_\pi$ 可以写成这种连加的形式：
+\[
+V_\pi(s)=\sum_{a}\pi(a\mid s)\cdot Q_\pi(s,a).
+\]
+假如动作是连续变量，那么这个连加就要被换成定积分。
+
+这个式子里面，$\pi$ 函数是 policy function 策略函数，它可以用来计算动作的概率值，从而控制 agent 做运动；
+$Q_\pi$ 是动作价值函数，它可以用来评价动作的好坏程度。可惜的是，$\pi$ 和 $Q_\pi$ 这两个函数我们都不知道，
+那该怎么办呢？我们可以用两个神经网络分别近似这两个函数，然后用 actor-critic 方法同时学习这两个神经网络。
+
+我们可以用神经网络 $\pi(a\mid s;\theta)$ 来近似策略函数 $\pi(a\mid s)$，这里的 $\theta$ 是神经网络的参数。
+这个神经网络被称为 \textbf{Policy Network 策略网络}，我们用策略网络来控制 agent 做运动。
+决策是由策略网络做的，所以策略网络也叫做 \textbf{Actor}，它相当于运动员。
+
+我们再用另一个神经网络 $q(s,a;\mathbf{w})$ 来近似价值函数 $Q_\pi$，这里的 $\mathbf{w}$ 是神经网络的参数。
+这个神经网络叫做 \textbf{Value Network 价值网络}。这里的价值网络不控制 agent 运动，
+价值网络只是给动作打分而已，所以价值网络被称为 \textbf{Critic}，它相当于裁判，它给运动员的表现打分。
+
+你可以这样理解：Actor 是一个体操运动员，他可以做动作，如果他想让自己做得更好，就得改进自己的技术。
+可是呢，他自己并不知道怎么样改进自己，这就需要裁判。裁判给运动员打分，运动员就知道什么样的动作分数高、
+什么样的动作分数低，这样一来，运动员就会改进自己，让自己的分数越来越高。
+
+我们用策略网络来近似 $\pi$ 函数，用价值网络来近似 $Q_\pi$ 函数。这样一来，$V_\pi$ 就可以写成这种形式了：
+\[
+V(s;\theta,\mathbf{w})=\sum_{a}\pi(a\mid s;\theta)\cdot q(s,a;\mathbf{w}).
+\]
+其中 $\pi$ 是策略网络，相当于运动员；小 $q$ 是价值网络，相当于裁判。
+
+\section{搭建两个神经网络}
+
+我们现在来搭设这两个神经网络。首先是 Policy Network 策略网络，它还是跟上节课一样：输入是状态 $s$，
+比如在超级玛丽的游戏里，状态就是当前屏幕上的画面；卷积层把画面变成一个特征向量，
+再用一个或者多个全连接层把特征向量映射到一个紫色的向量。如果有三个动作，这个紫色向量的大小就是 $3\times 1$；
+最后用一个 softmax 激活函数，这样得到的输出就是一个概率分布，输出的都是正数，相加等于 1。
+策略网络的输出是这个红色的向量，它的三个元素分别对应三个动作的概率，
+比如向左的概率是 0.2，向右的概率是 0.1，向上的概率是 0.7。
+
+\begin{center}
+\begin{tikzpicture}[node distance=1.0cm and 1.3cm,>=Stealth,every node/.style={font=\small}]
+  \node[draw,minimum width=1.6cm,minimum height=1.0cm] (img) {state $s$};
+  \node[draw,right=of img] (conv) {Conv};
+  \node[draw,right=of conv] (fc) {Dense};
+  \node[draw,right=of fc] (sm) {softmax};
+  \node[right=1.1cm of sm] (out) {$\pi(\cdot\mid s;\theta)$};
+  \draw[->] (img)--(conv); \draw[->] (conv)--(fc); \draw[->] (fc)--(sm); \draw[->] (sm)--(out);
+\end{tikzpicture}
+\end{center}
+
+接下来是 value network 价值网络。它有两个输入：一个是状态 $s$，另一个是动作 $a$。
+如果动作是离散的，就可以用 one-hot encoding 来表示一个动作，比如向左可以表示成 $[1,0,0]$，
+向右可以表示成 $[0,1,0]$，向上可以表示成 $[0,0,1]$。然后分别用卷积层和全连接层从输入中提取特征，
+得到两个特征向量，再把这两个特征向量给拼接（concatenate）起来，得到一个更高的特征向量，
+最后用全连接层输出一个实数。这个数就是裁判给运动员打的分数，这个分数说明：处在状态 $s$ 的情况下，
+做出动作 $a$ 是好还是坏。
+
+\begin{center}
+\begin{tikzpicture}[node distance=0.8cm and 1.2cm,>=Stealth,every node/.style={font=\small}]
+  \node[draw] (s) {state $s$};
+  \node[draw,below=1.2cm of s] (a) {action $a$};
+  \node[draw,right=of s] (conv) {Conv};
+  \node[draw,right=of a] (dense1) {Dense};
+  \node[draw,right=1.4cm of $(conv)!0.5!(dense1)$] (cat) {concat};
+  \node[draw,right=of cat] (dense2) {Dense};
+  \node[right=1.0cm of dense2] (out) {$q(s,a;\mathbf{w})$};
+  \draw[->] (s)--(conv); \draw[->] (a)--(dense1);
+  \draw[->] (conv)-- (cat); \draw[->] (dense1)-- (cat);
+  \draw[->] (cat)--(dense2); \draw[->] (dense2)--(out);
+\end{tikzpicture}
+\end{center}
+
+这个价值网络可以跟策略网络共享卷积层的参数，也可以跟策略网络完全独立、各自有各自的参数。
+同时训练策略网络和价值网络，就被称作是 \textbf{actor-critic method}。
+可以这样理解 actor-critic method：策略网络用来控制 agent 运动，所以叫做 actor，
+你可以把策略网络当成是一个体操运动员，它要做一连串的动作；价值网络的用途是评价动作的好坏，
+所以把它叫做 critic，你可以把价值网络当作是裁判或者评委，它给运动员的动作打分。
+学习这两个网络的目的，就是让运动员的平均分越来越高，并且让裁判的打分越来越精准。
+
+\section{训练两个神经网络：目标}
+
+下面我们来训练这两个神经网络。我们用了策略网络来近似策略函数，用了价值网络来近似动作价值函数，
+这样一来，状态价值函数就可以用 $V(s;\theta,\mathbf{w})$ 来近似，这里的 $\theta$ 是策略网络的参数，
+$\mathbf{w}$ 是价值网络的参数。训练的时候，要更新两个神经网络的参数 $\theta$ 和 $\mathbf{w}$，
+但是更新 $\theta$ 和 $\mathbf{w}$ 的目标是不同的。
+
+更新策略网络 $\pi$ 的参数 $\theta$，是为了让 $V$ 函数的值增加。$V$ 函数是对策略 $\pi$ 和状态 $s$ 的评价，
+如果固定 $s$，$V$ 越大则说明策略 $\pi$ 越好。所以很显然，我们需要更新 $\theta$，使得 $V$ 的平均值增加。
+学习策略网络 $\pi$ 的时候，监督是由价值网络 $q$ 提供的。怎么理解呢？策略网络 $\pi$ 相当于体操运动员，
+他做出动作之后裁判会给动作打分，裁判相当于价值网络 $q$；运动员努力改进自己的技术，争取让裁判打的平均分更高，
+裁判打的分数就是监督信号，运动员靠裁判打的分数来改进自己的技术。
+
+更新价值网络 $q$ 的参数 $\mathbf{w}$，是为了让 $q$ 的打分更精准，从而更好地估计未来得到的奖励的总和。
+价值网络 $q$ 相当于裁判，一开始是随机初始化的，所以一开始裁判没有判断能力，他的打分都是瞎猜的；
+裁判会逐渐改进自己的水平，让自己的打分越来越精准。裁判是靠什么改进自己的呢？裁判靠的是环境给的奖励 reward。
+你可以把环境给的奖励当作是上帝给打的分数，但是上帝不会把他的分数轻易告诉别人，
+直到运动会结束了，上帝才会把他的打分全都公开。裁判要做的，就是让他的打分尽量接近上帝的打分，
+这样裁判的水平才会逐渐提高。
+
+概括一下：我们需要学习两个神经网络。学习策略网络 $\pi$ 是为了让运动员得到更高的平均分，
+也就是让 $V$ 函数的值更大；为了学习策略网络 $\pi$，我们需要价值网络 $q$ 来当裁判，给运动员的表现打分。
+学习价值网络 $q$ 是为了让这个裁判打分越来越精准。通过学习这两个神经网络，
+运动员得分越来越高，裁判的打分越来越精准。
+
+\section{一次更新的五个步骤}
+
+我们可以做这五个步骤，来对两个神经网络做一次更新：
+
+\begin{tcolorbox}[colback=gray!4,colframe=black!55,title=\textbf{一次更新（概览）}]
+\begin{enumerate}[leftmargin=2.2em,itemsep=2pt]
+  \item 观测到当前状态 $s_t$。
+  \item 把 $s_t$ 作为输入，用策略网络 $\pi(\cdot\mid s_t;\theta_t)$ 来计算概率分布，然后随机抽样得到动作 $a_t$。
+  \item agent 执行动作 $a_t$，这时候环境会更新状态到 $s_{t+1}$，并且给出奖励 $r_t$。
+  \item 有了奖励 $r_t$，就可以用 TD 算法来更新价值网络的参数 $\mathbf{w}$，也就是让裁判变得更准确。
+  \item 用 Policy Gradient 策略梯度算法来更新策略网络的参数 $\theta$，这会让运动员的技术更好。
+\end{enumerate}
+\end{tcolorbox}
+
+\noindent 注意，更新策略网络的参数要用到裁判对动作 $a_t$ 的打分。
+下面我具体来讲，怎么样更新这两个神经网络的参数。
+
+\section{用 TD 算法更新价值网络 $q$}
+
+价值网络 $q$ 可以用 TD 算法来更新。我们之前已经讲过 TD 算法了，这里再回顾一下。
+首先用价值网络 $q$ 来给动作打分，分别给动作 $a_t$ 和动作 $a_{t+1}$ 打分，
+这里的动作是根据策略网络 $\pi$ 随机抽样得到的：
+\[
+q(s_t,a_t;\mathbf{w}_t)\quad\text{和}\quad q(s_{t+1},a_{t+1};\mathbf{w}_t).
+\]
+然后算一下 TD target，把计算出来的数值记作 $y_t$：
+\[
+y_t=r_t+\gamma\cdot q(s_{t+1},a_{t+1};\mathbf{w}_t).
+\]
+这里的 $\gamma$ 是折扣率，让未来的奖励没有当前的奖励权重高。$q(s_t,a_t;\mathbf{w}_t)$ 与 $y_t$ 都是对未来奖励总和的估计，
+但是 $y_t$ 更准确、更可靠一些，因为 $y_t$ 的一部分是真实观测到的奖励 $r_t$。
+
+TD 算法把 $q(s_t,a_t;\mathbf{w}_t)$ 作为预测，把 $y_t$ 作为 target，让预测尽量去接近 target。损失函数是预测 $q$ 与 target $y_t$ 之间差的平方：
+\[
+L(\mathbf{w})=\tfrac12\bigl[\,q(s_t,a_t;\mathbf{w})-y_t\,\bigr]^2 .
+\]
+这个损失函数鼓励预测 $q(s_t,a_t;\mathbf{w})$ 尽量接近 $y_t$。所以要做梯度下降让损失函数 $L$ 变小：
+梯度是损失函数 $L$ 关于参数 $\mathbf{w}$ 求的导数，这里 $\alpha$ 是学习率，
+用梯度下降更新 $\mathbf{w}$ 之后，损失函数 $L$ 会减小。
+
+\section{用策略梯度算法更新策略网络 $\pi$}
+
+刚才我们用 TD 算法来更新价值网络 $q$，让裁判的打分更准；现在我们用策略梯度算法来更新策略网络 $\pi$，
+让运动员得分更高。这里的函数 $V$ 是状态价值函数，相当于这位运动员所有动作的平均分。
+
+我们上节课已经推导过策略梯度算法了，我们再回顾一下。策略梯度是函数 $V$ 关于参数 $\theta$ 的导数。
+定义 $\mathbf{g}$ 函数为 $\log\pi$ 对 $\theta$ 的导数乘以 $q$，这里的 $q$ 是裁判的打分：
+\[
+\mathbf{g}(a,\theta)=\frac{\partial\log\pi(a\mid s;\theta)}{\partial\theta}\cdot q(s,a;\mathbf{w}).
+\]
+上节课我们推导过了，策略梯度等于对函数 $\mathbf{g}$ 求期望，把动作 $A$ 给消掉：
+\[
+\frac{\partial V(s;\theta,\mathbf{w}_t)}{\partial\theta}=\E_{A}\bigl[\mathbf{g}(A,\theta)\bigr].
+\]
+但是呢，这个期望很难直接求出来，我们直接用一个 $\mathbf{g}(a,\theta)$ 就行了——
+一个 $\mathbf{g}(a,\theta)$ 就是对这个期望的蒙特卡洛近似。既然 $\mathbf{g}$ 函数是对策略梯度的无偏估计，
+我们就直接拿 $\mathbf{g}$ 函数来代替策略梯度。具体是这样做的：首先根据策略网络 $\pi$ 来随机抽样得到动作 $a$，
+\[
+a\sim\pi(\cdot\mid s_t;\theta_t),
+\]
+这个随机抽样的目的是保证样本的无偏性，必须要根据 $\pi$ 来做随机抽样，否则保证不了无偏性。
+有了随机梯度 $\mathbf{g}$，就可以做一次梯度上升，策略网络的参数 $\theta$ 要加上 $\beta$ 乘以梯度：
+\[
+\theta_{t+1}=\theta_t+\beta\cdot\mathbf{g}(a,\theta_t),
+\]
+这里的 $\beta$ 是学习率。由于梯度是函数 $V$ 关于 $\theta$ 的导数，梯度上升可以增加 $V$ 函数的值。
+
+\section{Actor-Critic：更新 Actor 与更新 Critic}
+
+我们来总结一下 Actor-Critic Method。策略网络也就是 Actor，它观测到当前的状态 $s$，
+然后它控制 agent 做出动作 $a$。这个 actor 就相当于一个体操运动员，他会做出一个动作，
+他的目标是让自己的技术越来越好，所以他要通过学习来让自己进步。问题是：什么样的动作才算更好呢？
+运动员自己并不知道什么才算更好，所以他很难改进自己的技术。
+
+为了让运动员表现得越来越好，我们请裁判来帮忙。运动员做出动作之后，裁判会根据状态 $s$ 和动作 $a$ 来打一个分数，
+记为 $q$，裁判把分数 $q$ 告诉运动员，这样运动员就有办法改进自己了。这位体操运动员要靠裁判打分 $q$ 来改进自己的技术，
+这里的技术指的是神经网络里的参数。他通过状态 $s$、自己的动作 $a$，以及裁判打分 $q$，来近似算出策略梯度，
+然后做梯度上升来更新参数。通过改进自己的技术，运动员会获得越来越高的平均分。
+
+其实运动员这样做，只是在迎合裁判的喜好而已。运动员获得的平均分越来越高，
+原因是运动员在迎合裁判的喜好，使得裁判的打分 $q$ 越来越高了。但更高的 $q$ 未必能说明这个运动员真正变得更优秀了，
+裁判的水平也很重要：迎合一个二流的裁判，并不会让运动员变成顶尖的运动员。怎样才能让运动员真正变得更优秀呢？
+如果这个裁判员非常专业、水平世界顶尖、评分非常精准，那么迎合这个裁判就足够了。
+所以为了让运动员变得更优秀，我们还需要让裁判不断改进他的打分能力。
+
+最开始的时候价值网络是随机初始化的，这就意味着裁判啥也不懂，打分全靠瞎猜，这样的裁判当然帮不了运动员了。
+所以我们要不断地改进这个裁判，让他的打分越来越精准。裁判要靠奖励 $r$ 来提高打分水平，
+奖励 $r$ 就相当于上帝的判断，算是 ground truth。裁判基于状态 $s$ 和动作 $a$ 来打分、计算出分值 $q$，
+可以比较相邻两次打分 $q_t$ 和 $q_{t+1}$，以及奖励 $r_t$，然后用 TD 算法来更新价值网络参数，
+这样可以让裁判打分更精准。
+
+\begin{center}
+\begin{tikzpicture}[node distance=1.6cm and 2.0cm,>=Stealth,every node/.style={font=\small}]
+  \node[draw,rounded corners,fill=red!8,minimum width=2.2cm,minimum height=1.2cm] (pn) {Policy Net (Actor)};
+  \node[draw,rounded corners,fill=violet!8,minimum width=2.2cm,minimum height=1.2cm,right=of pn] (vn) {Value Net (Critic)};
+  \node[draw,cloud,cloud puffs=12,aspect=2,right=of vn,minimum width=2.4cm] (env) {Environment};
+  \draw[->] (vn) -- node[above]{value $q$} (pn);
+  \draw[->,green!50!black] ([xshift=-0.3cm]pn.south) -- ++(0,-0.9) node[below]{state $s$};
+  \draw[->,red] ([xshift=-0.3cm]pn.north) -- ++(0,0.9) node[above]{action $a$};
+  \draw[->,blue] (env) -- node[above]{reward $r$} (vn);
+  \draw[->,green!50!black] ([yshift=-0.9cm]vn.south)++(0,-0) -- (vn.south) ;
+\end{tikzpicture}
+\\[2pt]
+{\small Update Actor：critic 把打分 $q$ 反馈给 actor；\quad Update Critic：环境把奖励 $r$ 反馈给 critic。}
+\end{center}
+
+\section{完整算法：九个步骤}
+
+最后我们过一遍算法。
+
+\begin{tcolorbox}[colback=gray!4,colframe=black!55,title=\textbf{Actor-Critic 算法（每一轮迭代）}]
+\begin{enumerate}[leftmargin=2.2em,itemsep=3pt]
+  \item 观测到旧的状态 $s_t$，用策略网络 $\pi(\cdot\mid s_t;\theta_t)$ 计算概率分布，再根据算出的概率随机抽样得到动作 $a_t$。
+  \item 让 agent 执行动作 $a_t$，然后环境会告诉我们新的状态 $s_{t+1}$ 和奖励 $r_t$。
+  \item 拿新的状态 $s_{t+1}$ 作为输入，用策略网络 $\pi$ 计算出新的概率，然后随机抽样得到动作 $\tilde a_{t+1}\sim\pi(\cdot\mid s_{t+1};\theta_t)$。这个动作 $\tilde a_{t+1}$ 只是个假想的动作而已，拿来算一下 $q$ 值，agent 并不会真正去做 $\tilde a_{t+1}$ 这个动作。（算法的每一轮循环里面 agent 只做一次动作，这一轮已经做了 $a_t$，所以不会做 $\tilde a_{t+1}$。）
+  \item 算两次价值网络的输出：用 $s_t,a_t$ 做输入算出裁判打分 $q_t=q(s_t,a_t;\mathbf{w}_t)$；用 $s_{t+1},\tilde a_{t+1}$ 作为输入算出 $q_{t+1}=q(s_{t+1},\tilde a_{t+1};\mathbf{w}_t)$。$\tilde a_{t+1}$ 这里用完就丢掉了。
+  \item 算 TD error：$q_t$ 是当前做的预测，而 $r_t+\gamma\cdot q_{t+1}$ 则是 TD target，预测与 TD target 之间的差就是 TD error，即
+  \[
+  \delta_t=q_t-\bigl(r_t+\gamma\cdot q_{t+1}\bigr).
+  \]
+  \item 对价值网络求导。TensorFlow 和 PyTorch 这些系统都可以自动做 backpropagation，自动算出 $q$ 网络关于参数 $\mathbf{w}$ 的梯度，记为
+  \[
+  \mathbf{d}_{\mathbf{w},t}=\frac{\partial q(s_t,a_t;\mathbf{w})}{\partial\mathbf{w}}\bigg|_{\mathbf{w}=\mathbf{w}_t}.
+  \]
+  它的形状跟参数 $\mathbf{w}$ 是完全一样的，是同样大小的矩阵或者张量。
+  \item 用 TD 算法来更新价值网络，让裁判打分变得更精准：
+  \[
+  \mathbf{w}_{t+1}=\mathbf{w}_t-\alpha\cdot\delta_t\cdot\mathbf{d}_{\mathbf{w},t}.
+  \]
+  这里 $\delta_t\cdot\mathbf{d}_{\mathbf{w},t}$ 是梯度，$\alpha$ 是学习率，做梯度下降可以让预测离 TD target 变得更近。
+  \item 对策略网络 $\pi$ 求导。软件系统会自动帮你求导，只要你调用一下 gradient 函数就行了。把 $\log\pi$ 关于参数 $\theta$ 的梯度记为
+  \[
+  \mathbf{d}_{\theta,t}=\frac{\partial\log\pi(a_t\mid s_t;\theta)}{\partial\theta}\bigg|_{\theta=\theta_t},
+  \]
+  $\mathbf{d}_{\theta,t}$ 跟参数 $\theta$ 的形状是一样的。
+  \item 用梯度上升来更新策略网络，让运动员的平均分更高：
+  \[
+  \theta_{t+1}=\theta_t+\beta\cdot q_t\cdot\mathbf{d}_{\theta,t}.
+  \]
+  这里的 $q_t\cdot\mathbf{d}_{\theta,t}$ 是策略梯度的蒙特卡洛近似，$\beta$ 是学习率。
+\end{enumerate}
+\end{tcolorbox}
+
+\noindent 每一轮迭代都做这九个步骤，每一轮迭代中只做一次动作、观测一个奖励、更新一次神经网络的参数。
+
+\section{Baseline：带基线的策略梯度（advantage）}
+
+根据策略梯度算法的推导，算法第九步用到了 $q_t$，$q_t$ 是裁判给动作打的分数。
+如果你看论文和教科书，你会发现论文和书中的算法，这个步骤大多数都在用 $\delta_t$，而不是用 $q_t$。
+$\delta_t$ 是上面算出的 TD error。书和论文里面通常拿 $\delta_t$ 来代替 $q_t$。
+书和论文里的推导没有错，我的推导也没错——你拿 $q_t$ 和 $\delta_t$ 放在策略梯度里面都是对的。
+使用 $q_t$ 是标准算法，使用 $\delta_t$ 叫做 \textbf{policy gradient with baseline}。
+
+两种策略梯度的公式都可以用数学推导出来，两种策略梯度的期望完全相等，这里我就不给你讲数学推导了。
+如果使用了 baseline，这里就是 $\delta_t$。实际上用 baseline 效果更好，这就是为什么大家普遍用 $\delta_t$ 而不是用 $q_t$。
+原因是这样的：虽然用或者不用 baseline 不影响期望，但是呢，用一个好的 baseline 可以降低方差，让算法收敛得更快。
+
+baseline 是什么呢？任何接近 $q_t$ 的数都可以作为 baseline，但是这个 baseline 不能是动作 $a_t$ 的函数。
+我们可以用 $r_t+\gamma\cdot q_{t+1}$ 这个实数来作为 baseline，其实这个实数就是 TD target，它很接近 $q_t$。
+如果用这个 baseline，那么推导出的策略梯度就近似为：
+\[
+\theta_{t+1}=\theta_t+\beta\cdot\delta_t\cdot\mathbf{d}_{\theta,t},
+\qquad \delta_t=q_t-\bigl(r_t+\gamma\cdot q_{t+1}\bigr).
+\]
+（这里其实是用状态价值 $V$ 当基线，得到的 $-\delta_t$ 就相当于 advantage，扣掉基线后只保留动作相对平均水平的优劣，从而降低方差。）
+
+\section{总结}
+
+最后总结一下 Actor-Critic 这部分的内容。
+
+第一个内容是 Policy Network 策略网络与 Value Network 价值网络。我们的目标函数是 $V_\pi$ 的期望，
+我们希望学到策略 $\pi$，让 $V_\pi$ 的期望越大越好。但是呢，直接学 $\pi$ 函数不容易，
+所以我们用神经网络来近似 $\pi$ 函数，这个神经网络叫做 Policy Network 策略网络。
+上一节课我们已经讲过了策略网络，以及用策略梯度算法来学习策略网络；当时我们算策略梯度的时候有个困难——
+我们不知道动作价值函数 $Q_\pi$，所以要用神经网络来近似 $Q_\pi$，这个神经网络叫做 Value Network 价值网络。
+
+Actor-Critic Methods 里面有两个神经网络：策略网络 $\pi$ 叫做 Actor，相当于一个运动员；
+价值网络小 $q$ 叫做 Critic，相当于裁判。这两个神经网络都是用来干什么用的呢？
+训练的时候，由策略网络 $\pi$ 来操作 agent，动作都是根据 $\pi$ 随机抽样得到的；
+价值网络 $q$ 的作用是辅助训练策略网络 $\pi$，价值网络 $q$ 就相当于裁判，可以给运动员的动作打分，
+裁判打的分数就相当于监督学习中的标签，运动员就是靠裁判打的分数来改进自己。
+训练之后还是由策略网络 $\pi$ 来操作 agent；训练结束之后，价值网络 $q$ 就没用了，
+这时候运动员已经很完美了，他不再需要裁判来帮他了。总之呢，Actor-Critic Method 的终极目的是用来学习策略网络，
+就是那个运动员，而价值网络只是作为裁判起辅助作用，帮助学习，学完了就不需要这个裁判了。
+
+该怎么样训练这两个神经网络呢？策略网络 $\pi$ 要用策略梯度算法来训练，学习策略网络 $\pi$ 的目标是
+让状态价值函数 $V$ 的平均值变大。Policy Gradient 是 $V$ 关于神经网络参数 $\theta$ 的梯度，
+我们已经学习了怎么样用蒙特卡洛近似来算出这个梯度，有了梯度就做一次梯度上升，这会让 $V$ 函数的值增加，
+这就意味着运动员的平均分提高了。
+
+价值网络 $q$ 要用 TD 算法来训练。TD 算法要用到价值网络的预测 $q_t$ 以及 TD target。
+$q_t$ 是价值网络对期望回报的估计，TD target $y_t$ 也是对期望回报的估计；由于 $y_t$ 用到了真实的奖励 $r_t$，
+因而 $y_t$ 比 $q_t$ 更靠谱，于是我们把 $y_t$ 作为 target，相当于监督学习中的标签。
+可以把 $q_t$ 与 $y_t$ 的差的平方作为损失函数，然后用损失函数关于价值网络参数 $\mathbf{w}$ 求导，得到这个梯度，
+然后做一次梯度下降，让 $q_t$ 更接近 TD target $y_t$。
+
+这节课的内容就讲到这里。我已经讲完了价值学习、策略学习，以及两者的结合。下节课我讲 AlphaGo 的基本原理，
+看看深度强化学习是如何解决实际问题的——通过分析 AlphaGo 这个实例，可以让大家更深刻地理解强化学习。
+
+\end{document}

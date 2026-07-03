@@ -1,0 +1,625 @@
+% !TEX program = xelatex
+\documentclass[11pt]{ctexart}
+\usepackage{amsmath,amssymb,amsthm,mathtools}
+\usepackage{geometry}
+\geometry{a4paper,margin=2.4cm}
+\usepackage{enumitem}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,shapes.geometric,shapes.symbols}
+\usepackage[most]{tcolorbox}
+\usepackage{listings}
+\lstset{basicstyle=\ttfamily\small,breaklines=true,columns=fullflexible,
+  keywordstyle=\color{blue!70!black},commentstyle=\color{green!45!black},
+  showstringspaces=false,frame=single,framesep=4pt,rulecolor=\color{gray!40}}
+
+\definecolor{policyc}{HTML}{1F4E79}
+\definecolor{datac}{HTML}{2F6F4E}
+\definecolor{accentc}{HTML}{9A3412}
+
+\newcommand{\cx}{\textcolor{datac}{x}}
+\newcommand{\cy}{\textcolor{datac}{y}}
+\newcommand{\cyw}{\textcolor{datac}{y_w}}
+\newcommand{\cyl}{\textcolor{datac}{y_l}}
+\newcommand{\ctheta}{\textcolor{policyc}{\pi_\theta}}
+\newcommand{\cpiref}{\textcolor{policyc}{\pi_{\mathrm{ref}}}}
+\newcommand{\creward}{\textcolor{accentc}{r}}
+\newcommand{\cbeta}{\textcolor{accentc}{\beta}}
+\newcommand{\cZ}{\textcolor{accentc}{Z}}
+\newcommand{\csigma}{\sigma}
+\newcommand{\D}{\mathcal{D}}
+\newcommand{\E}{\mathbb{E}}
+\newcommand{\KL}{D_{\mathrm{KL}}}
+
+\begin{document}
+
+\section{DPO：直接偏好优化的推导与训练}
+
+大家好，这一节讲 DPO，Direct Preference Optimization，直接偏好优化。视频的主线是：先回顾 RLHF 中基于 PPO 的训练范式，再从 RLHF 的目标函数出发，完整推导出 DPO 的损失函数，最后解释 DPO 如何更新，以及训练时应该监控哪些量。
+
+这一节的公式比较密集。为了让变量不混在一起，后文只用少量颜色做提示：绿色表示数据变量，蓝色表示策略分布，棕色表示奖励、约束和归一化相关量。
+\begin{center}
+\begin{tabular}{lll}
+\(\cx\)：提示词 & \(\cyw\)：偏好回答 chosen/winner & \(\cyl\)：较差回答 rejected/loser\\
+\(\ctheta\)：正在训练的策略 & \(\cpiref\)：参考策略 & \(\creward\)：奖励函数\\
+\(\cbeta\)：KL 约束系数 & \(\cZ(\cx)\)：归一化常数 &
+\end{tabular}
+\end{center}
+
+\subsection{从 RLHF 开始：偏好数据、奖励模型与 PPO}
+
+InstructGPT 之后常见的 RLHF 范式大致分为几步。首先，用大量文本做预训练，得到基础语言模型；然后收集 demonstration data，也就是对每个 prompt 由人类标注员写出较好的回答，用这些数据做 SFT，得到一个监督微调模型。这个 SFT 模型后面通常会作为参考模型 \(\cpiref\)。
+
+接下来收集偏好数据。给定一个提示词 \(\cx\)，模型会生成两个或多个回答，人类标注员判断哪个回答更好。我们把更好的回答记为 \(\cyw\)，较差的回答记为 \(\cyl\)，于是得到偏好样本
+\[
+(\cx,\cyw,\cyl)\sim \D.
+\]
+传统 RLHF 会先用这类偏好数据训练一个奖励模型 \(\creward_\phi(\cx,\cy)\)，让它能给回答打分。之后再用 PPO 来优化语言模型，让模型输出获得更高奖励，同时又不要偏离参考模型太远。
+
+\subsection{RLHF 的目标函数}
+
+如果只最大化奖励，目标是
+\[
+\max_{\ctheta}\ 
+\E_{\cx\sim \D,\ \cy\sim \ctheta(\cdot\mid \cx)}
+\left[\creward_\phi(\cx,\cy)\right].
+\]
+但只追奖励容易 reward hacking，模型可能钻奖励模型的空子。因此 RLHF 加上 KL 约束：
+\[
+\max_{\ctheta}\ 
+\E_{\cx\sim \D,\ \cy\sim \ctheta(\cdot\mid \cx)}
+\left[\creward_\phi(\cx,\cy)\right]
+-\cbeta\,
+\E_{\cx\sim\D}
+\left[
+\KL\!\left(
+\ctheta(\cy\mid\cx)\,\middle\|\,\cpiref(\cy\mid\cx)
+\right)
+\right].
+\]
+第一项是奖励，第二项是约束。KL 项惩罚当前策略 \(\ctheta\) 相对参考策略 \(\cpiref\) 的偏离。
+
+DPO 的关键观察是：这个带 KL 约束的目标函数有解析形式的最优解。只要把这个最优解推出来，就能建立从“人类偏好”到“策略”的直接映射，不再显式训练奖励模型，也不再用 PPO 做在线强化学习。
+
+\subsection{把 KL 展开}
+
+先固定一个 prompt \(\cx\)。为了推导清楚，暂时把 \(\ctheta\) 写成任意策略 \(\pi\)。KL 散度定义为
+\[
+\KL(P\|Q)=\E_{\cy\sim P}\left[\log\frac{P(\cy)}{Q(\cy)}\right].
+\]
+因此
+\[
+\KL\!\left(\pi(\cy\mid\cx)\|\cpiref(\cy\mid\cx)\right)
+=
+\E_{\cy\sim \pi(\cdot\mid\cx)}
+\left[
+\log\frac{\pi(\cy\mid\cx)}{\cpiref(\cy\mid\cx)}
+\right].
+\]
+
+对固定的 \(\cx\)，RLHF 的内部目标为
+\[
+J(\pi;\cx)
+=
+\E_{\cy\sim\pi(\cdot\mid\cx)}
+\left[
+\creward(\cx,\cy)
+\right]
+-
+\cbeta
+\KL\!\left(\pi(\cy\mid\cx)\|\cpiref(\cy\mid\cx)\right).
+\]
+把 KL 展开：
+\[
+\begin{aligned}
+J(\pi;\cx)
+&=
+\E_{\cy\sim\pi(\cdot\mid\cx)}
+\left[
+\creward(\cx,\cy)
+-
+\cbeta
+\log\frac{\pi(\cy\mid\cx)}{\cpiref(\cy\mid\cx)}
+\right].
+\end{aligned}
+\]
+
+\subsection{把最大化改写成 KL 最小化}
+
+接下来对内部式子做代数变形。先提出 \(-\cbeta\)：
+\[
+\creward(\cx,\cy)
+-
+\cbeta\log\frac{\pi(\cy\mid\cx)}{\cpiref(\cy\mid\cx)}
+=
+-\cbeta
+\left[
+\log\frac{\pi(\cy\mid\cx)}{\cpiref(\cy\mid\cx)}
+-
+\frac{1}{\cbeta}\creward(\cx,\cy)
+\right].
+\]
+由于 \(-\cbeta<0\)，最大化 \(J\) 等价于最小化括号里的期望：
+\[
+\min_{\pi}\ 
+\E_{\cy\sim\pi(\cdot\mid\cx)}
+\left[
+\log\frac{\pi(\cy\mid\cx)}{\cpiref(\cy\mid\cx)}
+-
+\frac{1}{\cbeta}\creward(\cx,\cy)
+\right].
+\]
+
+把奖励项写进对数。因为
+\[
+-\frac{1}{\cbeta}\creward(\cx,\cy)
+=
+\log\exp\left(-\frac{1}{\cbeta}\creward(\cx,\cy)\right),
+\]
+所以
+\[
+\begin{aligned}
+\log\frac{\pi(\cy\mid\cx)}{\cpiref(\cy\mid\cx)}
+-
+\frac{1}{\cbeta}\creward(\cx,\cy)
+&=
+\log\frac{\pi(\cy\mid\cx)}{\cpiref(\cy\mid\cx)}
++
+\log\exp\left(-\frac{1}{\cbeta}\creward(\cx,\cy)\right)\\
+&=
+\log
+\frac{\pi(\cy\mid\cx)}
+{\cpiref(\cy\mid\cx)\exp\left(\frac{1}{\cbeta}\creward(\cx,\cy)\right)}.
+\end{aligned}
+\]
+
+定义一个未归一化分布
+\[
+\tilde q(\cy\mid\cx)
+\coloneqq
+\cpiref(\cy\mid\cx)\exp\left(\frac{1}{\cbeta}\creward(\cx,\cy)\right).
+\]
+它不是概率分布，因为对所有 \(\cy\) 求和不一定等于 1。
+
+\subsection{引入归一化常数 \(Z(x)\)}
+
+为了把 \(\tilde q\) 变成真正的概率分布，引入归一化常数
+\[
+\cZ(\cx)
+\coloneqq
+\sum_{\cy}
+\cpiref(\cy\mid\cx)
+\exp\left(\frac{1}{\cbeta}\creward(\cx,\cy)\right).
+\]
+注意 \(\cZ(\cx)\) 依赖于 \(\cx\)，但不依赖于具体的 \(\cy\)，也不依赖于待优化策略 \(\pi\)。
+
+定义归一化后的分布
+\[
+q(\cy\mid\cx)
+\coloneqq
+\frac{1}{\cZ(\cx)}
+\cpiref(\cy\mid\cx)
+\exp\left(\frac{1}{\cbeta}\creward(\cx,\cy)\right)
+=
+\frac{\tilde q(\cy\mid\cx)}{\cZ(\cx)}.
+\]
+于是
+\[
+\tilde q(\cy\mid\cx)=\cZ(\cx)q(\cy\mid\cx).
+\]
+前面的最小化目标就变成
+\[
+\E_{\cy\sim\pi}
+\left[
+\log\frac{\pi(\cy\mid\cx)}{\tilde q(\cy\mid\cx)}
+\right]
+=
+\E_{\cy\sim\pi}
+\left[
+\log\frac{\pi(\cy\mid\cx)}{\cZ(\cx)q(\cy\mid\cx)}
+\right].
+\]
+继续拆开：
+\[
+\begin{aligned}
+\E_{\cy\sim\pi}
+\left[
+\log\frac{\pi(\cy\mid\cx)}{\cZ(\cx)q(\cy\mid\cx)}
+\right]
+&=
+\E_{\cy\sim\pi}
+\left[
+\log\frac{\pi(\cy\mid\cx)}{q(\cy\mid\cx)}
+-
+\log\cZ(\cx)
+\right]\\
+&=
+\KL(\pi(\cdot\mid\cx)\|q(\cdot\mid\cx))
+-
+\log\cZ(\cx).
+\end{aligned}
+\]
+其中 \(-\log\cZ(\cx)\) 与 \(\pi\) 无关。因此最小化目标等价于
+\[
+\min_{\pi}\ \KL(\pi(\cdot\mid\cx)\|q(\cdot\mid\cx)).
+\]
+KL 散度的最小值在两个分布相等时取得，所以最优策略为
+\[
+\pi^*(\cy\mid\cx)=q(\cy\mid\cx).
+\]
+代回 \(q\) 的定义，得到 RLHF 目标函数的最优解：
+\[
+\boxed{
+\pi^*(\cy\mid\cx)
+=
+\frac{1}{\cZ(\cx)}
+\cpiref(\cy\mid\cx)
+\exp\left(\frac{1}{\cbeta}\creward(\cx,\cy)\right)
+}.
+\]
+
+\begin{tcolorbox}[title={公式直觉}]
+这个最优解非常直观：如果某个回答 \(\cy\) 的奖励 \(\creward(\cx,\cy)\) 高，那么指数项会放大它的概率；如果参考模型 \(\cpiref(\cy\mid\cx)\) 本来就认为它合理，那么它也会被保留。参数 \(\cbeta\) 控制奖励对策略的影响强度：\(\cbeta\) 越小，奖励差异被放大得越厉害；\(\cbeta\) 越大，策略越贴近参考模型。
+\end{tcolorbox}
+
+\subsection{为什么要消掉 \(Z(x)\)}
+
+上式虽然漂亮，但 \(\cZ(\cx)\) 很难计算：
+\[
+\cZ(\cx)=\sum_{\cy}\cpiref(\cy\mid\cx)
+\exp\left(\frac{1}{\cbeta}\creward(\cx,\cy)\right).
+\]
+语言模型的回答空间巨大，不可能枚举所有 \(\cy\) 求和。所以 DPO 的下一步是：不要直接计算 \(\cZ(\cx)\)，而是通过成对偏好把它消掉。
+
+对最优策略取对数：
+\[
+\begin{aligned}
+\log \pi^*(\cy\mid\cx)
+&=
+\log\left[
+\frac{1}{\cZ(\cx)}
+\cpiref(\cy\mid\cx)
+\exp\left(\frac{1}{\cbeta}\creward(\cx,\cy)\right)
+\right]\\
+&=
+-\log\cZ(\cx)
++\log\cpiref(\cy\mid\cx)
++\frac{1}{\cbeta}\creward(\cx,\cy).
+\end{aligned}
+\]
+移项得到
+\[
+\frac{1}{\cbeta}\creward(\cx,\cy)
+=
+\log\pi^*(\cy\mid\cx)
+-
+\log\cpiref(\cy\mid\cx)
++
+\log\cZ(\cx).
+\]
+也就是
+\[
+\creward(\cx,\cy)
+=
+\cbeta
+\log\frac{\pi^*(\cy\mid\cx)}{\cpiref(\cy\mid\cx)}
++
+\cbeta\log\cZ(\cx).
+\]
+
+这说明奖励可以由“最优策略相对参考策略的 log 概率比”反推出来。对同一个 \(\cx\)，\(\cbeta\log\cZ(\cx)\) 是常数。比较两个回答时，这个常数会相互抵消：
+\[
+\begin{aligned}
+\creward(\cx,\cyw)-\creward(\cx,\cyl)
+&=
+\cbeta
+\log\frac{\pi^*(\cyw\mid\cx)}{\cpiref(\cyw\mid\cx)}
+-
+\cbeta
+\log\frac{\pi^*(\cyl\mid\cx)}{\cpiref(\cyl\mid\cx)}.
+\end{aligned}
+\]
+
+\subsection{从奖励差到偏好概率}
+
+偏好建模通常使用 Bradley--Terry 模型。对于两个回答 \(\cyw,\cyl\)，如果 \(\cyw\) 更好，它的概率写成
+\[
+p^*(\cyw\succ\cyl\mid\cx)
+=
+\frac{\exp(\creward(\cx,\cyw))}
+{\exp(\creward(\cx,\cyw))+\exp(\creward(\cx,\cyl))}.
+\]
+用 sigmoid 表示就是
+\[
+p^*(\cyw\succ\cyl\mid\cx)
+=
+\csigma\left(
+\creward(\cx,\cyw)-\creward(\cx,\cyl)
+\right),
+\]
+其中
+\[
+\csigma(t)=\frac{1}{1+\exp(-t)}.
+\]
+
+把上一节的奖励差代入：
+\[
+\boxed{
+p^*(\cyw\succ\cyl\mid\cx)
+=
+\csigma\left[
+\cbeta
+\log\frac{\pi^*(\cyw\mid\cx)}{\cpiref(\cyw\mid\cx)}
+-
+\cbeta
+\log\frac{\pi^*(\cyl\mid\cx)}{\cpiref(\cyl\mid\cx)}
+\right]
+}.
+\]
+这一步非常关键：人类偏好概率被写成了“策略相对参考策略的 log 概率比差”。归一化常数 \(\cZ(\cx)\) 已经消掉了。
+
+\subsection{把最优策略换成可训练策略}
+
+真实的 \(\pi^*\) 不知道，所以 DPO 把它替换成可训练策略 \(\ctheta\)。于是模型给出的偏好概率为
+\[
+p_\theta(\cyw\succ\cyl\mid\cx)
+=
+\csigma\left[
+\cbeta
+\log\frac{\ctheta(\cyw\mid\cx)}{\cpiref(\cyw\mid\cx)}
+-
+\cbeta
+\log\frac{\ctheta(\cyl\mid\cx)}{\cpiref(\cyl\mid\cx)}
+\right].
+\]
+偏好数据告诉我们 \(\cyw\) 应该胜过 \(\cyl\)，所以最大化这个概率的 log-likelihood：
+\[
+\max_{\theta}
+\E_{(\cx,\cyw,\cyl)\sim\D}
+\log
+\csigma\left[
+\cbeta
+\log\frac{\ctheta(\cyw\mid\cx)}{\cpiref(\cyw\mid\cx)}
+-
+\cbeta
+\log\frac{\ctheta(\cyl\mid\cx)}{\cpiref(\cyl\mid\cx)}
+\right].
+\]
+写成最小化损失，就是 DPO loss：
+\[
+\boxed{
+\mathcal{L}_{\mathrm{DPO}}(\theta;\cpiref)
+=
+-
+\E_{(\cx,\cyw,\cyl)\sim\D}
+\log
+\csigma\left[
+\cbeta
+\log\frac{\ctheta(\cyw\mid\cx)}{\cpiref(\cyw\mid\cx)}
+-
+\cbeta
+\log\frac{\ctheta(\cyl\mid\cx)}{\cpiref(\cyl\mid\cx)}
+\right]
+}.
+\]
+
+\subsection{DPO 如何更新：先定义隐式奖励}
+
+为了看清楚梯度，定义一个隐式奖励：
+\[
+\hat r_\theta(\cx,\cy)
+\coloneqq
+\cbeta
+\log\frac{\ctheta(\cy\mid\cx)}{\cpiref(\cy\mid\cx)}.
+\]
+那么
+\[
+u
+=
+\hat r_\theta(\cx,\cyw)
+-
+\hat r_\theta(\cx,\cyl)
+=
+\cbeta
+\log\frac{\ctheta(\cyw\mid\cx)}{\cpiref(\cyw\mid\cx)}
+-
+\cbeta
+\log\frac{\ctheta(\cyl\mid\cx)}{\cpiref(\cyl\mid\cx)}.
+\]
+DPO loss 简化为
+\[
+\mathcal{L}=-\log\csigma(u).
+\]
+
+\subsection{DPO 梯度的详细推导}
+
+使用链式法则：
+\[
+\nabla_\theta\mathcal{L}
+=
+\frac{\partial\mathcal{L}}{\partial u}\nabla_\theta u.
+\]
+
+先求第一项。因为
+\[
+\mathcal{L}(u)=-\log\csigma(u),
+\]
+所以
+\[
+\frac{\partial\mathcal{L}}{\partial u}
+=
+-\frac{1}{\csigma(u)}\csigma'(u).
+\]
+sigmoid 的导数是
+\[
+\csigma'(u)=\csigma(u)(1-\csigma(u)).
+\]
+因此
+\[
+\frac{\partial\mathcal{L}}{\partial u}
+=
+-(1-\csigma(u)).
+\]
+又因为
+\[
+1-\csigma(u)=\csigma(-u),
+\]
+所以
+\[
+\frac{\partial\mathcal{L}}{\partial u}
+=
+-\csigma(-u).
+\]
+
+再求第二项。由于 \(\cpiref\) 固定，不依赖 \(\theta\)，所以
+\[
+\begin{aligned}
+\nabla_\theta u
+&=
+\cbeta
+\nabla_\theta
+\left[
+\log\ctheta(\cyw\mid\cx)
+-\log\cpiref(\cyw\mid\cx)
+-\log\ctheta(\cyl\mid\cx)
++\log\cpiref(\cyl\mid\cx)
+\right]\\
+&=
+\cbeta
+\left[
+\nabla_\theta\log\ctheta(\cyw\mid\cx)
+-
+\nabla_\theta\log\ctheta(\cyl\mid\cx)
+\right].
+\end{aligned}
+\]
+
+合在一起：
+\[
+\nabla_\theta\mathcal{L}_{\mathrm{DPO}}
+=
+-
+\cbeta\,
+\csigma(-u)
+\left[
+\nabla_\theta\log\ctheta(\cyw\mid\cx)
+-
+\nabla_\theta\log\ctheta(\cyl\mid\cx)
+\right].
+\]
+把 \(-u=\hat r_\theta(\cx,\cyl)-\hat r_\theta(\cx,\cyw)\) 代回，得到课件中的形式：
+\[
+\boxed{
+\nabla_\theta\mathcal{L}_{\mathrm{DPO}}
+=
+-
+\cbeta\,
+\E_{(\cx,\cyw,\cyl)\sim\D}
+\left[
+\csigma\!\left(
+\hat r_\theta(\cx,\cyl)-\hat r_\theta(\cx,\cyw)
+\right)
+\left(
+\nabla_\theta\log\ctheta(\cyw\mid\cx)
+-
+\nabla_\theta\log\ctheta(\cyl\mid\cx)
+\right)
+\right].
+}
+\]
+
+\subsection{梯度的直觉}
+
+这个梯度可以拆成“方向”和“幅度”两部分。
+
+方向项是
+\[
+\nabla_\theta\log\ctheta(\cyw\mid\cx)
+-
+\nabla_\theta\log\ctheta(\cyl\mid\cx).
+\]
+它告诉模型：增加好回答 \(\cyw\) 的似然，降低坏回答 \(\cyl\) 的似然。
+
+幅度项是
+\[
+\csigma\!\left(
+\hat r_\theta(\cx,\cyl)-\hat r_\theta(\cx,\cyw)
+\right).
+\]
+如果模型已经认为 \(\cyw\) 比 \(\cyl\) 好很多，那么
+\[
+\hat r_\theta(\cx,\cyw)\gg \hat r_\theta(\cx,\cyl),
+\]
+于是这个 sigmoid 权重很小，更新幅度就小。反过来，如果模型错误地认为坏回答 \(\cyl\) 比好回答 \(\cyw\) 更好，那么
+\[
+\hat r_\theta(\cx,\cyl)-\hat r_\theta(\cx,\cyw)
+\]
+为正，sigmoid 权重大，模型会被强烈纠正。
+
+这就是课件里说的：当奖励估计错误时权重更高；DPO 会更大幅度地增加好回答的似然、降低坏回答的似然。
+
+\subsection{DPO 训练时的监控量}
+
+DPO 训练时常看几个监控量。
+
+第一个是 reward accuracy：
+\[
+\mathrm{Acc}
+=
+\E\left[
+\mathbf{1}\left(
+\hat r_\theta(\cx,\cyw)>\hat r_\theta(\cx,\cyl)
+\right)
+\right].
+\]
+它表示模型有多少比例能把 chosen 的隐式奖励排在 rejected 前面。
+
+第二个是 reward margin：
+\[
+\mathrm{Margin}
+=
+\E\left[
+\hat r_\theta(\cx,\cyw)-\hat r_\theta(\cx,\cyl)
+\right].
+\]
+margin 越大，说明模型把好坏回答分得越开。
+
+第三个是 rewards chosen 和 rewards rejected：
+\[
+\hat r_\theta(\cx,\cyw),\qquad
+\hat r_\theta(\cx,\cyl).
+\]
+如果训练正常，chosen reward 应该逐渐高于 rejected reward，二者之间的 margin 逐渐拉开；loss 应该下降；accuracy 通常会上升。
+
+\subsection{快速上手与局限}
+
+视频最后提到，可以用 Hugging Face TRL 的 DPOTrainer 快速上手。例如用 Qwen/Qwen2-0.5B-Instruct 这样的小模型，在 openbmb/UltraFeedback 数据集上跑一版 DPO。小模型和小数据的曲线不一定完美，但能看到典型现象：reward margin 逐渐拉开，reward accuracy 上升，loss 下降。
+
+同时也要注意，DPO 不是没有缺陷。它把 RLHF 的目标函数解析化以后，避开了显式奖励模型和 PPO 在线强化学习，但它依赖偏好数据质量，也依赖参考模型和 \(\cbeta\) 的选择。后续很多算法，例如 IPO、KTO、ORPO、SimPO 等，都是围绕 DPO 的假设、稳定性和偏好建模方式继续改进。
+
+\subsection{总结}
+
+DPO 的核心不是简单地把“好回答概率调高、坏回答概率调低”，而是从带 KL 约束的 RLHF 目标出发，先推出最优策略
+\[
+\pi^*(\cy\mid\cx)
+=
+\frac{1}{\cZ(\cx)}
+\cpiref(\cy\mid\cx)
+\exp\left(\frac{1}{\cbeta}\creward(\cx,\cy)\right),
+\]
+再利用成对偏好把无法计算的 \(\cZ(\cx)\) 消掉，最终得到一个只依赖策略相对参考策略 log 概率比的损失函数：
+\[
+\mathcal{L}_{\mathrm{DPO}}
+=
+-
+\E\log\csigma\left[
+\cbeta
+\log\frac{\ctheta(\cyw\mid\cx)}{\cpiref(\cyw\mid\cx)}
+-
+\cbeta
+\log\frac{\ctheta(\cyl\mid\cx)}{\cpiref(\cyl\mid\cx)}
+\right].
+\]
+它直接把偏好数据映射到策略更新，因此叫 Direct Preference Optimization。
+
+\end{document}

@@ -1,0 +1,478 @@
+% !TEX program = xelatex
+\documentclass[11pt]{ctexart}
+\input{preamble.tex}
+\usepackage[most]{tcolorbox}
+\usepackage{hyperref}
+\hypersetup{hidelinks}
+\newcommand{\eps}{\varepsilon}
+
+% 复习版的若干轻量样式
+\newtcolorbox{keybox}[1][]{colback=blue!4,colframe=blue!55!black,boxrule=0.6pt,
+  left=4pt,right=4pt,top=3pt,bottom=3pt,#1}
+\newtcolorbox{algbox}[1][]{colback=gray!4,colframe=black!70,boxrule=0.7pt,breakable,#1}
+
+\title{\textbf{强化学习讲义（精简复习版）：蒙特卡洛方法}}
+\author{整理自 shuhuai008《强化学习》系列}
+\date{}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+\noindent 蒙特卡洛（MC）方法面向\textbf{动态特性 $p$ 未知}（model-free）的强化学习：贝尔曼方程因 $p$ 未知而失效，只能凭\textbf{采样}估计价值函数并求最优策略。脉络：MDP/DP 回顾 $\to$ MC 策略评估（样本均值逼近期望）$\to$ 试探性出发(ES)下的 MC 控制 $\to$ 同轨/离轨之分 $\to$ 同轨 $\eps$-软性策略控制 $\to$ 离轨重要性采样策略评估 $\to$ 离轨增量式评估与控制。本版保留全部公式、定义、定理、算法框与核心推导，删去口语铺垫与重复叙述。
+\end{abstract}
+
+\tableofcontents
+\bigskip
+
+%==================================================================
+\section{前情回顾：MDP、DP 与 MC 要解决的问题}
+
+\paragraph{两个主体、一个框架。}强化学习有\textbf{两个主体}——智能体（agent，做决策）与\textbf{环境}（environment）；二者交互用 \textbf{MDP（马尔可夫决策过程）}这一\emph{框架}刻画。Agent 在状态 $S_t$ 下按\textbf{策略} $\pi$ 选\textbf{动作} $A_t$，环境给出\textbf{收益} $R_{t+1}$ 并转移到 $S_{t+1}$，如此循环。系统的\textbf{动态特性}记 $p(s',r\mid s,a)$。
+
+\begin{center}
+\begin{tikzpicture}[node distance=2.6cm,>=Stealth]
+  \node[draw,ellipse,minimum width=2.2cm,minimum height=1.4cm] (a) {Agent ($\pi$)};
+  \node[draw,cloud,cloud puffs=12,aspect=2,minimum width=2.8cm,right=4cm of a] (e) {Environment};
+  \draw[->] (a) to[bend left=35] node[above]{$A_t$} (e);
+  \draw[->] (e) to[bend left=35] node[below]{$S_{t+1},\,R_{t+1}$} node[above,pos=0.12]{$S_t$} (a);
+  \node[below=0.1cm of e,font=\small] {$p(s',r\mid s,a)$};
+\end{tikzpicture}
+\end{center}
+
+\paragraph{五大元素：三集合、两分布。}
+\[
+\underbrace{\S,\quad \A,\quad \R}_{\text{三个集合}},\qquad
+\underbrace{\pi,\quad p(s',r\mid s,a)}_{\text{两个概率分布}}
+\]
+
+\paragraph{核心问题与价值函数。}核心目标是\textbf{找最优策略}。为衡量策略优劣，引入\textbf{价值函数} $V_\pi$ 与 $Q_\pi$；有了优劣判据，即可去找最优 $\pi_*$。
+
+\paragraph{策略迭代与 GPI。}求最优用\textbf{策略迭代}，每轮分两步：\textbf{策略评估}（算 $V_\pi$ 或 $Q_\pi$）与\textbf{策略改进}（如\textbf{贪心}），交替逼近 $\pi_*$。评估本身是迭代（大循环套小循环），不必做到彻底——由此推广为\textbf{广义策略迭代（GPI）}，价值迭代、就地更新都被它涵盖。
+
+\paragraph{上一节：DP 做策略评估。}DP 即用迭代法解贝尔曼方程求 $V_\pi$：
+\begin{align}
+V_\pi(s)
+&\triangleq \E_\pi\!\left[\,G_t \mid S_t=s\,\right]
+= \E_\pi\!\left[\,R_{t+1}+\gamma\,V_\pi(S_{t+1}) \mid S_t=s\,\right] \notag\\
+&= \sum_{a}\pi(a\mid s)\sum_{s',r} p(s',r\mid s,a)\,\bigl(r+\gamma\,V_\pi(s')\bigr),
+\qquad G_t=\sum_{k=0}^{\infty}\gamma^k R_{t+k+1}. \label{eq:bellman}
+\end{align}
+式 \eqref{eq:bellman} 是\textbf{不动点方程}（像等于原像，$f(x)=x$，$x$ 高维即 $V_\pi$）。由\textbf{不动点定理}，迭代序列 $\{V_k\}\to V_\pi$ 收敛。
+
+\paragraph{MC 要解决什么：$p$ 未知（model-free）。}解贝尔曼方程必须\textbf{已知 $p$}；若 $p$ 未知，DP 用不了。\textcolor{red}{\textbf{$p$ 未知}}即 \textcolor{red}{\textbf{model-free}}，正是 MC 的舞台。此时展开式失效，只能针对\textbf{期望本身}下手：
+\[
+V_\pi(s)=\E_\pi\!\left[\,G_t \mid S_t=s\,\right]\quad(\text{期望可用采样估计}).
+\]
+
+%==================================================================
+\section{策略评估：用样本均值逼近期望}
+
+\paragraph{从「解方程」到「逼近期望」。}$p$ 未知时贝尔曼展开式无意义，只能回到定义对\textbf{期望}做近似。\textbf{最直接}的办法——用\textbf{样本均值}逼近期望（背后是\textbf{大数定律}）：
+\begin{equation}
+V_\pi(s)\triangleq \E_\pi\!\left[\,G_t \mid S_t=s\,\right]
+\;\approx\; \frac{1}{N}\sum_{i=1}^{N} G_t^{(i)} , \label{eq:mc}
+\end{equation}
+其中 $G_t^{(i)}$ 是\textbf{第 $i$ 幕}中访问到状态 $s$ 时算得的回报样本。理想假设：\textbf{无限多幕}、每幕都能访问到 $s$。则 $N\to\infty$ 时样本均值收敛到 $V_\pi(s)$。
+
+\paragraph{两种采样方式。}
+\begin{itemize}[leftmargin=1.8em,itemsep=1pt]
+\item \textbf{首次访问型（first-visit）}：一幕中对状态 $s$ \emph{只取首次}访问的回报，后续访问丢弃。好处：幕由 $\pi$ 派生、幕间\textbf{独立同分布(i.i.d.)}，只取首次则避开同幕内多次访问之间的\textbf{相关性}，分析最简。
+\item \textbf{每次访问型（every-visit）}：每次访问都计入，也可用（原理从略）。
+\end{itemize}
+
+\begin{algbox}[title=\textbf{首次访问型 MC 预测（First-visit），估计 $V\approx v_\pi$}]
+\textbf{输入：}待评估策略 $\pi$。\quad\textbf{初始化：}$\forall s$，任意 $V(s)$；$\textit{Returns}(s)\leftarrow$ 空列表。\\[3pt]
+\textbf{循环（每次一幕）：}
+\begin{enumerate}[leftmargin=2em,itemsep=1pt]
+  \item 按 $\pi$ 生成一幕 $S_0,A_0,R_1,\dots,S_{T-1},A_{T-1},R_T,S_T$（$S_T$ 为终结态，长度 $T$）。
+  \item $G\leftarrow 0$。
+  \item \textbf{对 $t=T-1,\dots,0$（从后往前）：}
+  \begin{enumerate}[leftmargin=1.6em,itemsep=1pt,label=\arabic*.]
+    \item $G\leftarrow \gamma\,G + R_{t+1}$；
+    \item 若 $S_t\notin\{S_0,\dots,S_{t-1}\}$（本幕\textbf{首次}访问）：将 $G$ 加入 $\textit{Returns}(S_t)$；\;$V(S_t)\leftarrow \text{average}\bigl(\textit{Returns}(S_t)\bigr)$。
+  \end{enumerate}
+\end{enumerate}
+\end{algbox}
+
+\noindent\textbf{要点：}（1）\emph{从后往前}是因为 $G_t=R_{t+1}+\gamma G_{t+1}$ 为递归定义，倒序递推 $G\leftarrow\gamma G+R_{t+1}$ 最方便；（2）倒序同时便于判定「首次访问」——$S_t$ 若未在 $S_0\dots S_{t-1}$ 出现即为首次。
+
+\paragraph{Returns 数据结构。}本质是\textbf{带链表的 HashMap}：Key 是状态 $S_i$，每个状态挂一条链存它收集到的样本 $G^{(1)},\dots,G^{(N)}$；$V(S_t)$ 存其均值，用以逼近 $V_\pi$。这些符号（$V(s)$、$\textit{Returns}$）后续算法反复出现。
+
+\begin{center}
+\begin{tikzpicture}[
+  box/.style={draw,minimum width=0.9cm,minimum height=0.55cm},
+  key/.style={draw,minimum width=1.0cm,minimum height=0.55cm,fill=gray!10},>=Stealth]
+  \node[key] (s1) {$S_1$};
+  \node[key,below=0.22cm of s1] (s2) {$S_2$};
+  \node[key,below=0.22cm of s2] (s3) {$S_3$};
+  \node[below=0.08cm of s3,font=\small] (sd) {$\vdots$};
+  \node[box,right=1.0cm of s1] (a1) {$G^{(1)}$};
+  \node[box,right=0.15cm of a1] (a2) {$G^{(2)}$};
+  \node[box,right=0.15cm of a2] (a3) {$\cdots$};
+  \node[box,right=0.15cm of a3] (a4) {$G^{(N)}$};
+  \draw[->] (s1)--(a1); \draw[->] (a1)--(a2); \draw[->] (a2)--(a3); \draw[->] (a3)--(a4);
+  \node[box,right=1.0cm of s2] (b1) {$G^{(1)}$};
+  \node[box,right=0.15cm of b1] (b2) {$G^{(2)}$};
+  \node[box,right=0.15cm of b2] (b3) {$\cdots$};
+  \draw[->] (s2)--(b1); \draw[->] (b1)--(b2); \draw[->] (b2)--(b3);
+  \node[box,right=1.0cm of s3] (c1) {$G^{(1)}$};
+  \node[box,right=0.15cm of c1] (c2) {$\cdots$};
+  \draw[->] (s3)--(c1); \draw[->] (c1)--(c2);
+  \node[left=0.2cm of s1,font=\small] {\textit{Returns}:};
+\end{tikzpicture}
+\end{center}
+
+\paragraph{为什么还要求 $Q_\pi$：价值更高。}两点原因：
+\begin{enumerate}[leftmargin=1.8em,itemsep=1pt]
+\item $V_\pi$ 可由 $Q_\pi$ 表出，且只用已知的 $\pi$：$\;V_\pi(s)=\sum_a\pi(a\mid s)\,Q_\pi(s,a)$。
+反过来 $Q_\pi(s,a)=\sum_{s',r}p(s',r\mid s,a)\bigl(r+\gamma V_\pi(s')\bigr)$ 要用未知的 $p$，\textbf{不可行}。
+\item 有了 $Q_\pi(s,a)$ 便于\textbf{贪心改进} $\arg\max_a Q_\pi(s,a)$，此时\emph{不需要} $p$，实际意义更大。
+\end{enumerate}
+
+\paragraph{求 $Q_\pi$ 的两个难点。}$Q_\pi$ 要求 $(s,a)$ 成对出现：
+\[
+Q_\pi(s,a)\triangleq \E_\pi\!\left[\,G_t \mid S_t=s,\;A_t=a\,\right].
+\]
+\textbf{难点一：无限多幕。}$(s,a)$ 是\textbf{笛卡尔积}，要每一对都出现，比单状态难得多，需要的幕数更多。
+
+\textbf{难点二：试探性出发假设。}
+
+\begin{keybox}[title=\textbf{试探性出发假设（Exploring Starts, ES）}]
+对每一对 $(s,a)$，都以非零概率作为一幕的起始：
+\[
+\Pr\{\,S_0=s,\;A_0=a\,\}>0,\qquad \forall\,s\in\S,\;\forall\,a\in\A(s).
+\]
+\end{keybox}
+
+\noindent ES 假设很强：真实/仿真环境中往往\textbf{无法}把系统随心放到任意 $(s,a)$ 当起点，只在理论上成立。若 ES 满足，即可放心用普通 MC 采样估 $Q_\pi$。下一节起设法\textbf{去除 ES}，同时仍保证每对 $(s,a)$ 都能出现（只是不必在开头）。
+
+%==================================================================
+\section{基于试探性出发假设的 MC 控制}
+
+\paragraph{从评估到控制。}用 MC 做\textbf{策略迭代}（控制）与 DP 同套路「评估—改进」：给定 $\pi_0\to$ 评估得 $q_{\pi_0}\to$ \textbf{贪心}改进得 $\pi_1\to\cdots$，无限循环。
+
+\begin{center}
+\begin{tikzpicture}[>=Stealth,node distance=1cm]
+  \node (pi0) {$\pi_0$};
+  \node[right=1.2cm of pi0] (e0) {评估};
+  \node[right=1.2cm of e0] (q0) {$q_{\pi_0}(s,a)$};
+  \node[right=1.4cm of q0] (pi1) {$\pi_1$};
+  \node[right=1.0cm of pi1] (e1) {评估};
+  \node[right=1.2cm of e1] (q1) {$q_{\pi_1}(s,a)$};
+  \node[right=1.2cm of q1] (dots) {$\cdots$};
+  \draw[->] (pi0)--(e0); \draw[->] (e0)--(q0);
+  \draw[->] (q0)-- node[above,font=\scriptsize]{改进} (pi1);
+  \draw[->] (pi1)--(e1); \draw[->] (e1)--(q1);
+  \draw[->] (q1)-- node[above,font=\scriptsize]{改进} (dots);
+\end{tikzpicture}
+\end{center}
+
+\paragraph{效率难题与 GPI 化解。}评估这一步带两个要素——\textbf{I. 无限幕}、\textbf{II. ES 假设}；改进这一步为贪心 $\pi_{k+1}(s)=\arg\max_a q_{\pi_k}(s,a)$。对「无限幕」，可设精度界提前停；更一般地用 \textbf{GPI}：\textbf{只采一幕}就立刻用该幕回报更新 $q$、随即改进，如此循环往复。可证仍收敛（证明从略）。
+
+\begin{algbox}[title=\textbf{基于试探性出发的 MC 控制（GPI 形式）},colframe=black!55]
+\begin{enumerate}[leftmargin=2em,itemsep=1pt]
+  \item 初始化：任取 $\pi_0$；初始化价值表 $q(s,a)$。
+  \item \textbf{评估（只一幕）}：在 $\pi_k$ 下按\textbf{ES}采\emph{一幕}，用该幕回报对涉及的 $q(s,a)$ 做一次粗更新（不等收敛）。
+  \item \textbf{改进（贪心）}：$\pi_{k+1}(s)=\arg\max_a q_{\pi_k}(s,a)$。
+  \item $k\leftarrow k+1$，回到第 2 步。
+\end{enumerate}
+\end{algbox}
+
+\paragraph{策略改进定理：贪心改进确实变好。}把 $a$ 换成 $\pi_{k+1}(s)$ 代入 $q_{\pi_k}$：
+\begin{align}
+q_{\pi_k}\!\bigl(s,\ \pi_{k+1}(s)\bigr)
+&= q_{\pi_k}\!\Bigl(s,\ \arg\max_a q_{\pi_k}(s,a)\Bigr)
+= \max_a q_{\pi_k}(s,a) \notag\\
+&\ \ge\ \sum_a \pi_k(a\mid s)\,q_{\pi_k}(s,a)
+= V_{\pi_k}(s). \label{eq:pit}
+\end{align}
+逐步：第一、二个等号由 $\arg\max$ 定义（取到最大值）；不等号因\textbf{最大值 $\ge$ 任意（概率加权）均值}（$\pi_k$ 视为随机策略，$\sum_a\pi_k(a\mid s)q_{\pi_k}(s,a)$ 是 $q$ 在 $a$ 上的期望）；末等号是 $V_\pi$ 定义。于是
+\[
+\boxed{\,q_{\pi_k}\!\bigl(s,\ \pi_{k+1}(s)\bigr)\ \ge\ V_{\pi_k}(s)\,}
+\]
+对所有 $s$ 成立，由\textbf{策略改进定理}得 $\pi_{k+1}\ge\pi_k$（不劣于）。故序列 $\pi_0,\pi_1,\dots$ 单调向好。下一节去除 ES 假设。
+
+%==================================================================
+\section{同轨策略 VS 离轨策略}
+
+\paragraph{目标：摆脱 ES 假设。}ES 太强、常无法实现。当初加它只为保证\textbf{任意一对 $(s,a)$ 都以非零概率被采到}。这件简单事其实不需如此强的假设。
+
+\paragraph{行动策略 $b$ 必须是软性策略。}生成样本的策略记 $b$，称\textbf{行动策略（behavior policy）}。要求：
+\begin{itemize}[leftmargin=1.8em,itemsep=1pt]
+\item \textbf{不能确定性}：若 $b(S_1)=A_1$ 恒成立，则 $(S_1,A_2),(S_1,A_3)$ 永不出现，无从估值、无从改进。
+\item \textbf{不能是一般随机策略}：若 $b(A_3\mid S_1)=0$（如 $0.3,0.7,0$），同样缺 $(S_1,A_3)$ 样本。
+\end{itemize}
+
+\begin{keybox}[title=\textbf{软性策略（soft policy）}]
+\[
+\forall\, s\in\S,\ \forall\, a\in\A(s),\qquad b(a\mid s)>0 .
+\]
+每个可行动作概率\emph{严格大于零}，保证任意 $(s,a)$ 都有机会被采到。
+\end{keybox}
+
+\noindent 只要把生成样本的策略限定为\textbf{软性策略}，即可达到 ES 同样的效果，无需 ES 假设。
+
+\paragraph{目标策略 $\pi$。}被评估/改进、我们真正想要的策略记 $\pi$，称\textbf{目标策略（target policy）}；要估的是 $V_\pi(s)$、$q_\pi(s,a)=\E_\pi[G_t\mid S_t=s,A_t=a]$。
+
+\begin{center}
+\renewcommand{\arraystretch}{1.2}
+\begin{tabular}{ll}
+\textbf{行动策略} $b$：& 用来\emph{生成样本}的策略（必须软性）。\\
+\textbf{目标策略} $\pi$：& 待\emph{评估、改进}的策略（真正想要的那个）。\\
+\end{tabular}
+\end{center}
+
+\begin{minipage}[t]{0.49\textwidth}
+\begin{keybox}[title=\textbf{同轨（on-policy）},left=3pt,right=3pt]
+\[
+\pi=b,\quad\text{且 $\pi$ 必须软性。}
+\]
+行动=目标。优点简单；缺点：无法收敛到\emph{确定性}最优策略。
+\end{keybox}
+\end{minipage}\hfill
+\begin{minipage}[t]{0.49\textwidth}
+\begin{keybox}[title=\textbf{离轨（off-policy）},colback=green!4,colframe=green!50!black,left=3pt,right=3pt]
+\[
+\pi\neq b .
+\]
+$b$（软性）负责探索，$\pi$ 可随机可确定、专心做最优。代价：不能直接采样。
+\end{keybox}
+\end{minipage}
+
+\paragraph{离轨难在哪里。}评估要的是 $\E_\pi[\cdot]$，但样本是 $b$ 产生的；$b$ 与 $\pi$ 无直接关系，无法直接拿 $b$ 的样本算 $\pi$ 的期望。解决工具：\textbf{重要性采样（importance sampling）}。
+
+\paragraph{重要性采样原理。}要求 $p$ 下 $f$ 的期望但 $p$ 难采（如后验含算不出的归一化因子）。构造易采的 $q(x)$ 且 $p/q$ 可算，则\textbf{除一个 $q$、乘一个 $q$}（乘 1）：
+\begin{align}
+\E_p[f(x)]
+&=\int p(x)f(x)\,\mathrm{d}x
+=\int \frac{p(x)}{q(x)}\,f(x)\;q(x)\,\mathrm{d}x \notag\\
+&=\E_q\!\left[\frac{p(x)}{q(x)}f(x)\right]
+\approx \frac{1}{N}\sum_{i=1}^{N}\frac{p(x^{(i)})}{q(x^{(i)})}\,f(x^{(i)}),
+\quad x^{(i)}\sim q. \label{eq:is}
+\end{align}
+其中 $p(x)/q(x)$ 称\textbf{重要度系数}；用 $q$ 采样做加权平均，即近似出原本采不了的期望。
+
+%==================================================================
+\section{同轨策略 MC 控制：$\eps$-贪心}
+
+\paragraph{设计软性策略 $\eps$-贪心。}同轨下行动=目标=同一策略，须软性。最常用的软性策略是 \textbf{$\eps$-贪心}：\textbf{大部分}（概率 $1-\eps$）走贪心动作，\textbf{小部分}（概率 $\eps$）平均撒给所有动作。例（$\eps=3\%$，三动作）：
+
+\begin{center}
+\renewcommand{\arraystretch}{1.2}
+\begin{tabular}{c|c|c|c}
+\hline
+$\mathcal{S}$ & $\mathcal{A}$ & $q_\pi(S,A)$ & $\pi'(A\mid S)$ \\\hline
+$S_1$ & $a_1$ & $101$ & $1\%$ \\
+$S_1$ & $a_2$ & $105$ & $97\%+1\%$ \\
+$S_1$ & $a_3$ & $99$  & $1\%$ \\\hline
+\end{tabular}
+\end{center}
+
+\noindent $a_2$ 最优，得 $1-\eps=97\%$，外加均分的 $\eps/3=1\%$，共 $98\%$；其余各 $1\%$。
+
+\begin{keybox}[title=\textbf{$\eps$-贪心策略定义}]
+\[
+\pi'(a\mid s)=
+\begin{cases}
+\,1-\eps+\dfrac{\eps}{|\A(s)|}, & a=a^{*}=\arg\max\limits_{a} q_\pi(s,a),\\[2ex]
+\,\dfrac{\eps}{|\A(s)|}, & \text{otherwise}.
+\end{cases}
+\]
+\end{keybox}
+
+\noindent（生活化记忆：班长把 1000 元先取走 900，剩 100 元全班 100 人均分；班长仍得 901，人人有份——大头留最优、人人有概率。）
+
+\paragraph{$\eps$-贪心满足策略改进定理。}验证 $q_\pi(s,\pi')\ge V_\pi(s)$。$\pi'$ 是软性分布，须按概率加权展开，拆成 $1-\eps$（必走最优）与 $\eps$（均分）两块：
+\begin{align}
+q_\pi\bigl(s,\pi'(a\mid s)\bigr)
+&=\sum_{a}\pi'(a\mid s)\,q_\pi(s,a) \notag\\
+&=(1-\eps)\,\max_{a} q_\pi(s,a)\;+\;\sum_{a}\frac{\eps}{|\A(s)|}\,q_\pi(s,a).
+\label{eq:split}
+\end{align}
+
+\noindent\textbf{关键技巧：构造权值和为 1 的序列。}用「$\max\ge$ 任意权值和为 1 的加权平均」。从 $1=\tfrac{1-\eps}{1-\eps}$ 出发，分子的 $1$ 写成 $\sum_a\pi(a\mid s)$、$\eps$ 写成 $\tfrac{\eps}{|\A(s)|}|\A(s)|$ 并塞入求和号（$\sum_{a}\tfrac{\eps}{|\A(s)|}=\eps$）：
+\begin{equation}
+1=\frac{1-\eps}{1-\eps}
+=\frac{\sum_a\pi(a\mid s)-\eps}{1-\eps}
+=\sum_{a}\underbrace{\frac{\pi(a\mid s)-\dfrac{\eps}{|\A(s)|}}{1-\eps}}_{w(a)\,\ge0}.
+\label{eq:weights}
+\end{equation}
+（$w(a)\ge0$ 因 $\eps$-软策略保证 $\pi(a\mid s)\ge\eps/|\A(s)|$，故 $w$ 为合法权值。）于是 $\max\ge\sum_a w(a)q_\pi(s,a)$，代回 \eqref{eq:split}，前面 $(1-\eps)$ 与分母 $\tfrac1{1-\eps}$ 约掉，展开后 $-\sum_a\tfrac{\eps}{|\A(s)|}q_\pi$ 与后块 $+\sum_a\tfrac{\eps}{|\A(s)|}q_\pi$ 相消：
+\begin{align}
+q_\pi\bigl(s,\pi'(a\mid s)\bigr)
+&\ge \sum_{a}\Bigl(\pi(a\mid s)-\tfrac{\eps}{|\A(s)|}\Bigr)q_\pi(s,a)
++\sum_{a}\tfrac{\eps}{|\A(s)|}q_\pi(s,a) \notag\\
+&= \sum_{a}\pi(a\mid s)\,q_\pi(s,a) = V_\pi(s).
+\label{eq:result}
+\end{align}
+故对所有 $s$ 有 $q_\pi(s,\pi')\ge V_\pi(s)$，由策略改进定理 $\boxed{\pi'\ge\pi}$。即便把策略限制在 \textbf{$\eps$-软策略类}内（为保探索、去 ES），改进这一步仍有效。
+
+\begin{algbox}[title=\textbf{同轨 $\eps$-软性策略 MC 控制（first-visit）}]
+\textbf{初始化：}小 $\eps>0$；任取 $\eps$-软策略 $\pi$；$\forall s,a$，$Q(s,a)\in\mathbb{R}$ 任意，$\mathit{Returns}(s,a)\leftarrow$ 空。\\[3pt]
+\textbf{无限循环（每幕）：}
+\begin{enumerate}[leftmargin=2em,itemsep=1pt]
+  \item 用 $\pi$ 生成一幕 $S_0,A_0,R_1,\dots,S_{T-1},A_{T-1},R_T$；\;$G\leftarrow 0$。
+  \item 从 $t=T-1,\dots,0$ \textbf{反向}：
+    \begin{itemize}[leftmargin=1.6em,itemsep=1pt]
+    \item $G\leftarrow \gamma G + R_{t+1}$；
+    \item 若 $(S_t,A_t)$ 本幕\textbf{首次出现}：
+      \begin{itemize}[leftmargin=1.4em]
+      \item 把 $G$ 追加进 $\mathit{Returns}(S_t,A_t)$；\;$Q(S_t,A_t)\leftarrow \operatorname{average}(\mathit{Returns}(S_t,A_t))$；\hfill（评估）
+      \item $A^{*}\leftarrow \arg\max_a Q(S_t,a)$；对所有 $a$：\hfill（$\eps$-贪心改进）
+        $\pi(a\mid S_t)\leftarrow 1-\eps+\tfrac{\eps}{|\A(S_t)|}$ 若 $a=A^{*}$，否则 $\tfrac{\eps}{|\A(S_t)|}$。
+      \end{itemize}
+    \end{itemize}
+\end{enumerate}
+\end{algbox}
+
+\noindent 评估与改进交替；改进满足策略改进定理故单调向好，$\pi$ 始终 $\eps$-软（每动作概率 $\ge\eps/|\A(s)|$）故探索始终有保证，\textbf{ES 假设被彻底去掉}。
+
+%==================================================================
+\section{离轨策略 MC 策略评估：重要性采样比}
+
+\paragraph{目标。}离轨下用 MC 求 $V_\pi$（求 $Q_\pi$ 类似）：行动策略 $b$ 采样，目标策略 $\pi\neq b$。从定义出发：
+\begin{equation}
+V_\pi(s)\triangleq\E_\pi[G_t\mid S_t=s].
+\label{eq:vdef}
+\end{equation}
+
+\paragraph{$G_t$ 须走完整幕才有意义。}处于 $S_t$ 时 $G_t=R_{t+1}+\dots+R_T$ 尚未产生，须走到终结态 $S_T$ 才有值。把期望写成「$G_t\times$ 该轨迹概率」之和。轨迹中\textbf{唯一可控}的是动作 $A$（由 $\pi$ 控制，绿色）；\textbf{状态转移}由系统 $p$ 控制（红色）：
+
+\begin{center}
+\begin{tikzpicture}[>=Stealth,node distance=0pt]
+  \def\w{0.95cm}
+  \node[draw,fill=gray!25,minimum width=\w,minimum height=0.75cm] (st) {$S_t$};
+  \node[draw,minimum width=\w,minimum height=0.75cm,right=of st] (at) {$A_t$};
+  \node[draw,minimum width=\w,minimum height=0.75cm,right=of at] (rt1) {$R_{t+1}$};
+  \node[draw,minimum width=\w,minimum height=0.75cm,right=of rt1] (st1) {$S_{t+1}$};
+  \node[draw,minimum width=\w,minimum height=0.75cm,right=of st1] (at1) {$A_{t+1}$};
+  \node[right=0.2cm of at1] (dots) {$\cdots$};
+  \node[draw,minimum width=\w,minimum height=0.75cm,right=0.2cm of dots] (rT) {$R_T$};
+  \node[draw,minimum width=\w,minimum height=0.75cm,right=of rT] (sT) {$S_T$};
+  \draw[->,green!55!black,thick] (st.north) to[bend left=55] node[above,font=\scriptsize]{$\pi$} (at.north);
+  \draw[->,green!55!black,thick] (st1.north) to[bend left=55] node[above,font=\scriptsize]{$\pi$} (at1.north);
+  \draw[->,red,thick] (at.south) to[bend right=55] node[below,font=\scriptsize]{$p$} (st1.south);
+\end{tikzpicture}
+\end{center}
+
+\paragraph{联合概率按生成过程拆开。}由\textbf{马尔可夫性}，轨迹联合概率按生成过程连乘（$\pi$ 走动作、$p$ 走转移）：
+\begin{equation}
+V_\pi(s)=\sum G_t\;\prod_{k=t}^{T-1}\Bigl[\pi(A_k\mid S_k)\,p(R_{k+1},S_{k+1}\mid S_k,A_k)\Bigr].
+\label{eq:prod}
+\end{equation}
+
+\paragraph{凑重要性采样：除 $b$ 乘 $b$。}用 $b$ 采样须消掉 $\pi$。每步 $\pi(A_k\mid S_k)=\tfrac{\pi(A_k\mid S_k)}{b(A_k\mid S_k)}b(A_k\mid S_k)$，把 $\pi/b$ 连乘提为因子，剩 $b\cdot p$ 那一坨恰是\textbf{$b$ 下的轨迹概率}：
+\begin{equation}
+V_\pi(s)=\sum \underbrace{\prod_{k=t}^{T-1}\frac{\pi(A_k\mid S_k)}{b(A_k\mid S_k)}}_{\textstyle \rho_{t:T-1}}\;G_t\;
+\Pr\!\left\{A_t,\dots,S_T \mid S_t=s,\,A_{t:T-1}\sim b\right\}.
+\label{eq:factor}
+\end{equation}
+其中
+\begin{equation}
+\rho_{t:T-1}\triangleq\prod_{k=t}^{T-1}\frac{\pi(A_k\mid S_k)}{b(A_k\mid S_k)}
+\quad\text{为\textbf{重要性采样比}}.
+\label{eq:rho}
+\end{equation}
+（$\pi,b$ 均给定故 $\rho$ 可算；$S_T$ 终结态不再做动作，故连乘到 $T-1$。）
+
+\paragraph{核心结论。}\eqref{eq:factor} 正是一个 \textbf{$b$ 下的期望}：
+\begin{equation}
+\boxed{\,V_\pi(s)=\E_b\!\left[\,\rho_{t:T-1}\,G_t \mid S_t=s\,\right].}
+\label{eq:key}
+\end{equation}
+左边是想要的 $\pi$ 的价值，右边期望在 $b$ 下取——用 $b$ 采样、回报 $G_t$ 乘 $\rho$ 加权即可估 $V_\pi$，完美解决「想评 $\pi$、只能采 $b$」。
+
+\paragraph{两种估计。}用 $b$ 采 $N$ 幕，第 $i$ 幕得 $G_t^{(i)},\rho^{(i)}_{t:T-1}$：
+\begin{align}
+&\textbf{普通 IS}: && V_\pi(s)\approx\frac{1}{N}\sum_{i=1}^{N}\rho_{t:T-1}^{(i)}\,G_t^{(i)}; \label{eq:ord}\\
+&\textbf{加权 IS}: && V_\pi(s)\approx\frac{\sum_{i=1}^{N}\rho_{t:T-1}^{(i)}\,G_t^{(i)}}{\sum_{i=1}^{N}\rho_{t:T-1}^{(i)}}. \label{eq:wis}
+\end{align}
+权值即 $\rho$，其和不一定为 1，故加权 IS 除以权值和做\textbf{归一化}（普通加权平均，如 $\tfrac{3\cdot\frac15+4\cdot\frac17+5\cdot\frac18}{\frac15+\frac17+\frac18}$，数为 $G_t$、权为 $\rho$）。
+
+%==================================================================
+\section{离轨策略评估与控制：增量实现}
+
+\paragraph{全面更新 $\to$ 增量更新。}上一节加权 IS
+\[
+V_\pi(s)\approx\frac{\sum_{n=1}^{N}\rho_{t:T-1}^{(n)}G_t^{(n)}}{\sum_{n=1}^{N}\rho_{t:T-1}^{(n)}}
+\]
+是\textbf{全面更新}：内存维护长列表，每来一幕存回报并重算平均，$N$ 大时空间、时间都不划算。改用\textbf{增量更新}。
+
+\paragraph{增量加权平均：数值例子。}数 $3,4,5$ 配权 $1,5,4$，当前 $\bar{x}=\tfrac{3+20+20}{10}=4.3$，权重和 $C=10$。再来新数 $10$、权 $10$：看增量 $(10-4.3)$，按新进权重比新权重和 $\tfrac{10}{10+10}$ 分摊：
+\[
+\bar{x}\leftarrow 4.3+\frac{10}{10+10}\,(10-4.3).
+\]
+
+\paragraph{增量公式。}一般地 $\bar{x}\leftarrow\bar{x}+\tfrac{W}{C+W}(x-\bar{x})$；拆两步（先更 $C$）：
+\[
+\boxed{\;
+\begin{aligned}
+C&\leftarrow C+W,\\
+\bar{x}&\leftarrow \bar{x}+\frac{W}{C}\bigl(x-\bar{x}\bigr).
+\end{aligned}\;}
+\qquad\xrightarrow[\;x\to G_t,\;W\to\rho,\;\bar x\to V\;]{}\qquad
+\boxed{\;
+\begin{aligned}
+C_{n+1}&=C_n+W_n,\\
+V_{n+1}&=V_n+\frac{W_n}{C_n}\bigl(G_n-V_n\bigr).
+\end{aligned}\;}
+\]
+$C$ 为权重和、$W=\rho_{t:T-1}$、$G=G_t$。动作价值同理：$Q\leftarrow Q+\tfrac{W}{C}(G-Q)$。
+
+\begin{algbox}[title=\textbf{离轨策略 MC 策略评估（估计 $Q\approx q_\pi$）},colframe=black]
+\textbf{输入：}目标策略 $\pi$。\;\textbf{初始化：}$\forall s,a$：$Q(s,a)\in\mathbb{R}$ 任意，$C(s,a)\leftarrow 0$。\\[3pt]
+\textbf{无限循环（每幕）：}
+\begin{enumerate}[leftmargin=2em,itemsep=1pt]
+  \item $b\leftarrow$ 任意对 $\pi$ 有覆盖（coverage）的策略；用 $b$ 生成一幕 $S_0,A_0,R_1,\dots,S_{T-1},A_{T-1},R_T$。
+  \item $G\leftarrow 0$，\;$W\leftarrow 1$。
+  \item \textbf{对 $t=T-1,\dots,0$：}
+    \begin{itemize}[leftmargin=2em,itemsep=1pt]
+      \item $G\leftarrow \gamma G+R_{t+1}$；\;$C(S_t,A_t)\leftarrow C(S_t,A_t)+W$；
+      \item $Q(S_t,A_t)\leftarrow Q(S_t,A_t)+\dfrac{W}{C(S_t,A_t)}\bigl[G-Q(S_t,A_t)\bigr]$；
+      \item $W\leftarrow W\,\dfrac{\pi(A_t\mid S_t)}{b(A_t\mid S_t)}$。
+    \end{itemize}
+\end{enumerate}
+\end{algbox}
+
+\noindent\textbf{要点：}用 $b$ 采样；外循环一幕、内循环\textbf{从后往前}（因 $G_t=R_{t+1}+\gamma G_{t+1}$ 递归）；每步更新对应的 \textbf{Q-table}（$S,A$ 离散）；末行 $W$ 累乘恰得 $\rho_{t:T-1}$。
+
+\paragraph{离轨策略 MC 控制。}在评估基础上加\textbf{改进}（$\arg\max$）。
+
+\begin{algbox}[title=\textbf{离轨策略 MC 控制（估计 $\pi\approx\pi_*$）},colframe=black]
+\textbf{初始化：}$\forall s,a$：$Q(s,a)\in\mathbb{R}$ 任意，$C(s,a)\leftarrow 0$，$\pi(s)\leftarrow\arg\max_a Q(s,a)$（平局一致处理）。\\[3pt]
+\textbf{无限循环（每幕）：}
+\begin{enumerate}[leftmargin=2em,itemsep=1pt]
+  \item $b\leftarrow$ 任意软策略；用 $b$ 生成一幕 $S_0,A_0,R_1,\dots,S_{T-1},A_{T-1},R_T$。
+  \item $G\leftarrow 0$；\;$W\leftarrow 1$。
+  \item \textbf{对 $t=T-1,\dots,0$：}
+    \begin{itemize}[leftmargin=2em,itemsep=1pt]
+      \item $G\leftarrow \gamma G+R_{t+1}$；\;$C(S_t,A_t)\leftarrow C(S_t,A_t)+W$；\hfill {\color{orange}\small（评估）}
+      \item $Q(S_t,A_t)\leftarrow Q(S_t,A_t)+\dfrac{W}{C(S_t,A_t)}\bigl[G-Q(S_t,A_t)\bigr]$；
+      \item $\pi(S_t)\leftarrow\arg\max_a Q(S_t,a)$（平局一致）；\hfill {\color{orange}\small（改进）}
+      \item \textbf{若 $A_t\neq\pi(S_t)$ 则退出内层循环}（进入下一幕）；
+      \item $W\leftarrow W\,\dfrac{1}{b(A_t\mid S_t)}$。
+    \end{itemize}
+\end{enumerate}
+\end{algbox}
+
+\paragraph{退出条件 $A_t\neq\pi(S_t)$ 为何直接退出。}$\pi(S_t)=\arg\max_a Q(S_t,a)$ 是改进后的贪心动作；$A_t=b(S_t)$ 来自 $b$ 采样。$A_t\neq\pi(S_t)$ 即 $b(S_t)\neq\pi(S_t)$，说明此处 $b$ 采出的动作\textbf{不可能由 $\pi$ 产生}，该 $A_t$ 无效。
+
+\begin{center}
+\begin{tikzpicture}[font=\small]
+  \draw (0,0) rectangle (1.2,0.7); \node at (0.6,0.35){$S_t$};
+  \draw (1.2,0) rectangle (2.4,0.7); \node at (1.8,0.35){$A_t$};
+  \draw (2.4,0) rectangle (3.6,0.7); \node at (3.0,0.35){$R_{t+1}$};
+  \node[anchor=west] at (4.0,0.35) {%
+    $\begin{aligned}
+      &A_t=b(S_t)\\
+      &A_t\neq\pi(S_t)\Rightarrow b(S_t)\neq\pi(S_t)
+    \end{aligned}$};
+\end{tikzpicture}
+\end{center}
+
+\noindent 因 $V_\pi(s)=\E_\pi[G_t\mid S_t=s]$ 要求用于估计的序列\textbf{必须是 $\pi$ 能产生的}；一旦 $A_t\neq\pi(S_t)$，再往前的轨迹绝不可能是 $\pi$ 的序列，故直接跳出。又因退出条件保证继续时 $A_t=\pi(S_t)$ 即 $\pi(A_t\mid S_t)=1$，故 $W$ 更新简化为 $W\leftarrow W\cdot\tfrac{1}{b(A_t\mid S_t)}$（即算法盒那一行）。
+
+\paragraph{结语。}至此 MC 这一章结束。更深入内容（折扣敏感的 IS、按收益分解的 IS 等）均为加星号专题，初学可暂略。
+
+\end{document}

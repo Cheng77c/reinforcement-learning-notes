@@ -1,0 +1,394 @@
+% !TEX program = xelatex
+\documentclass[11pt]{ctexart}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{geometry}
+\geometry{a4paper,margin=2.4cm}
+\usepackage{enumitem}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,shapes.geometric,shapes.symbols}
+\usepackage[most]{tcolorbox}
+
+\newcommand{\E}{\mathbb{E}}
+\renewcommand{\S}{\mathcal{S}}
+\newcommand{\A}{\mathcal{A}}
+\newcommand{\R}{\mathcal{R}}
+\newcommand{\bw}{\mathbf{w}}
+
+\title{\textbf{深度强化学习基础（2/5）——价值学习}}
+\author{整理自 王树森《深度强化学习基础》系列}
+\date{}
+
+\begin{document}
+\maketitle
+
+\begin{quote}
+\small\itshape 上节课我们讲了强化学习的基本概念，这节课我们来学习价值学习（Value-Based Reinforcement Learning）。
+这一节我会讲 Deep Q Network（DQN），它的核心思想是用一个神经网络去近似最优动作价值函数 $Q^\star$；
+然后我会讲怎么用 TD（时序差分，Temporal Difference）算法来训练这个 DQN。
+这一节的英文幻灯片里出现的公式与术语，我们都按板书原样保留，正文则是逐句忠实的讲解文字稿。
+\end{quote}
+
+\section{回顾：动作价值函数 Action-Value Function}
+
+我们先回顾一下动作价值函数（Action-Value Function）。在讲这个概念之前，要先回顾一下回报（return）。
+这些 $R$ 都是环境给的奖励（reward）：每当 agent 做出一个动作，环境就会更新状态，并且给一个奖励 $R$；
+每一个奖励 $R$ 都依赖于前一个状态和动作。我们用折扣回报（discounted return）来把未来的奖励加起来。
+
+\begin{tcolorbox}[colback=gray!6,colframe=gray!55,title=\textbf{Definition：Discounted Return（折扣回报，aka cumulative discounted future reward）}]
+\[
+U_t = R_t + \gamma\,R_{t+1} + \gamma^2 R_{t+2} + \gamma^3 R_{t+3} + \cdots
+\]
+\end{tcolorbox}
+
+所以回报 $U_t$ 依赖于从 $t$ 时刻开始的所有的动作和所有的状态。未来的动作 $A$ 和状态 $S$ 都是\textbf{随机变量}：
+动作 $A$ 的随机性来自于策略函数 $\pi$，动作是 agent 根据函数 $\pi$ 随机抽样得到的；状态 $S$ 的随机性来自于状态转移函数 $p$，
+新的状态是根据函数 $p$ 随机抽样得到的。把这两条随机性写清楚：
+\[
+\mathbb{P}\bigl[A=a\mid S=s\bigr]=\pi(a\mid s)\quad(\text{policy function}),\qquad
+\mathbb{P}\bigl[S'=s'\mid S=s,\,A=a\bigr]=p(s'\mid s,a)\quad(\text{state transition}).
+\]
+未来所有的动作和状态都是随机的，而 $U_t$ 依赖于这些动作和状态，因此 $U_t$ 也是随机的。
+
+$U_t$ 的值可以反映出来未来奖励的总和，所以我们很想了解 $U_t$ 的大小。可是由于 $U_t$ 是个随机变量，
+在 $t$ 时刻我们其实并不知道 $U_t$ 的值。怎么办呢？我们可以对 $U_t$ 求\textbf{期望}，这样就可以排除掉 $U_t$ 中的随机性。
+这个期望是关于未来所有的动作 $A$ 和状态 $S$ 求的，期望消除了这些随机变量，只留下 $S_t$ 和 $A_t$ 这两个变量。
+通过求期望，我们就得到了 $Q_\pi$ 函数，它被称为动作价值函数（Action-Value Function）。
+
+\begin{tcolorbox}[colback=gray!6,colframe=gray!55,title=\textbf{Definition：Action-Value Function for policy $\pi$}]
+\[
+Q_\pi(s_t,a_t)=\E\bigl[\,U_t \mid S_t=s_t,\;A_t=a_t\,\bigr].
+\]
+\end{tcolorbox}
+
+$Q_\pi$ 跟策略函数 $\pi$ 有关，跟变量 $S_t$ 和 $A_t$ 也有关。未来的随机性都被期望给消除了，所以 $Q_\pi$ 只依赖于当前的状态 $S_t$ 和动作 $A_t$。
+$Q_\pi$ 可以反映出当前状态 $S_t$ 下做动作 $A_t$ 的好坏程度。
+
+我们想要进一步消除策略函数 $\pi$。怎么消除呢？我们可以对 $Q_\pi$ 关于 $\pi$ 求最大化，这样就得到了最优动作价值函数（Optimal Action-Value Function），即为 $Q^\star$。
+
+\begin{tcolorbox}[colback=red!4,colframe=red!45,title=\textbf{Definition：Optimal Action-Value Function（最优动作价值函数）}]
+\[
+Q^\star(s_t,a_t)=\max_{\pi}\,Q_\pi(s_t,a_t).
+\]
+\end{tcolorbox}
+
+$Q^\star$ 可以告诉我们：不管用什么样的策略函数 $\pi$，要使 agent 在当前状态 $S_t$ 下做动作 $A_t$，
+那么回报 $U_t$ 的期望顶多就是 $Q^\star(s_t,a_t)$，不会更好。也就是说，$Q^\star$ 函数跟 policy 函数 $\pi$ 是无关的：
+只要 agent 现在做了动作 $A$，那么 $Q^\star(s_t,a_t)$ 就是最好的结果了；哪怕之后你把策略函数 $\pi$ 改进得更好，
+你获得的期望回报也不可能比 $Q^\star(s_t,a_t)$ 更好。
+
+说得更简单一点：$Q^\star$ 函数告诉我们，基于当前状态 $S_t$，做出动作 $A_t$ 的好坏程度。所以 $Q^\star$ 函数可以指导 agent 做决策。
+
+\section{$Q^\star$ 怎么用：给动作打分}
+
+agent 观测了当前的状态 $S_t$，$Q^\star$ 函数就可以给所有的动作打分：比如向上跳是 3000 分，向左是 2000 分，向右是 1000 分。
+agent 可以根据分数来做决策——既然向上跳的分数最高是 3000 分，agent 就应该向上跳，这样期望回报才会最大化。
+写成公式的话，最优的动作就是分数最高的那个动作：
+\[
+a^\star=\operatorname*{argmax}_{a}\,Q^\star(s,a).
+\]
+
+\subsection*{一个通俗的类比：先知与股票}
+
+我做个更通俗的解释。$Q^\star$ 函数就像是个\textbf{先知}一样，它能预见未来的结果。比如你问先知：现在有 A、B、C 三个股票，
+我该把我的钱用来买哪个股票呢？未来是充满随机性的，什么都可能发生——一个蝴蝶扇动翅膀，就足以造成不同的未来。
+所以先知没有办法给你一个确定的答案，只能告诉你平均值。
+
+先知 $Q^\star$ 说了：从平均值来看，A 股票涨了 10 倍，B 股票涨了 2 倍，C 股票跌了一半。先知还告诉你，
+实际发生的情况跟平均值并不一样。那么你该买哪只股票呢？只要你不傻，你肯定买 A 股票，
+因为先知都已经告诉你了，A 股票的期望是能涨 10 倍的。实际结果未必是涨 10 倍，有可能下跌，但还有可能涨 20 倍；
+从期望来看，还是买 A 股票最好。
+
+回到正题，该怎么理解 $Q^\star$ 函数呢？你把 $Q^\star$ 当成一个先知，它能告诉你每个动作带来的平均回报。你该听先知的话，
+选平均回报最高的那个动作。我们希望有 $Q^\star$ 这样一个先知，agent 可以靠 $Q^\star$ 的指点来做决策，这样 agent 就像开了挂一样。
+
+\section{用神经网络近似 $Q^\star$：Deep Q Network（DQN）}
+
+但实际上我们并没有 $Q^\star$ 函数。价值学习的基本想法，就是\textbf{学习一个函数来近似 $Q^\star$}。
+你觉得有可能近似出来一个先知吗？谁也没有开天眼，当然不可能近似出一个万能的先知，谁也没有能力预测单只股票的波动。
+但是对于超级玛丽这样的游戏，学出来一个先知并不难——要是我玩了十万次超级玛丽，那我基本就跟先知一样了，
+看一眼屏幕，就又可以告诉你这一步什么操作才是最好的。
+
+\begin{tcolorbox}[colback=yellow!8,colframe=yellow!55!black,title=\textbf{Goal \& Question}]
+\textbf{Goal：}Win the game（$\approx$ maximize the total reward）。\\[2pt]
+\textbf{Question：}If we know $Q^\star(s,a)$, what is the best action？\\[2pt]
+\textbf{Answer：}Obviously, the best action is $a^\star=\operatorname*{argmax}_{a} Q^\star(s,a)$.
+\end{tcolorbox}
+
+DQN 是一种价值学习的方法，用一个神经网络去近似 $Q^\star$ 函数。我们把这个神经网络记为 $Q(s,a;\bw)$，神经网络的参数是 $\bw$。
+神经网络的输入是状态 $s$，神经网络的输出是很多数值，这些数值是对所有可能的动作的打分，每一个动作对应一个分数。
+我们通过奖励来学习这个神经网络，这个神经网络给动作的打分就会逐渐改进，打分会越来越准。
+如果让神经网络玩几百万次超级玛丽，这个神经网络就跟先知一样准确了。
+
+DQN 就是这样的一个神经网络。对于不同的问题，DQN 的结构可能会不一样。我这里举个例子：如果是玩超级玛丽，
+可以把屏幕上的画面作为输入，用一个卷积层（Conv）把图片变成特征向量（feature），最后用几个全连接层（Dense）
+把特征映射到一个输出的向量。这个输出的向量就是对动作的打分，向量每一个元素对应一个动作。
+
+\begin{center}
+\begin{tikzpicture}[node distance=1.0cm and 1.3cm,>=Stealth,font=\small]
+  \node[draw,rounded corners,minimum width=2.1cm,minimum height=1.4cm,fill=blue!4] (s) {state $s_t$};
+  \node[draw,fill=red!12,minimum height=0.9cm,right=of s] (conv) {Conv};
+  \node[draw,fill=green!18,minimum width=0.35cm,minimum height=1.5cm,right=0.9cm of conv] (feat) {};
+  \node[below=0.05cm of feat,font=\scriptsize] {feature};
+  \node[draw,fill=green!25,minimum height=0.9cm,right=0.9cm of feat] (dense) {Dense};
+  \node[right=1.6cm of dense] (out) {};
+  \node[right=0.2cm of dense,yshift=0.85cm,font=\scriptsize] (o1) {$Q(s_t,\text{``left''};\bw_t)$};
+  \node[right=0.2cm of dense,font=\scriptsize] (o2) {$Q(s_t,\text{``right''};\bw_t)$};
+  \node[right=0.2cm of dense,yshift=-0.85cm,font=\scriptsize] (o3) {$Q(s_t,\text{``up''};\bw_t)$};
+  \draw[->] (s) -- (conv);
+  \draw[->] (conv) -- (feat);
+  \draw[->] (feat) -- (dense);
+  \draw[->] (dense.east) -- (o1.west);
+  \draw[->] (dense.east) -- (o2.west);
+  \draw[->] (dense.east) -- (o3.west);
+\end{tikzpicture}
+\end{center}
+
+在超级玛丽的例子里面有左、右、上三个动作，所以输出的向量是三维的：第一个元素是 DQN 对“向左”这个动作的打分，
+第二个元素是对“向右”这个动作的打分，第三个元素是对“向上”这个动作的打分。假如分数是这样的——
+向左的分数是 2000 分，向右的分数是 1000 分，向上的动作是 3000 分——那么 agent 该做什么动作呢？
+很显然 agent 应该向上跳，因为向上跳得分最高，是 3000 分。
+
+\section{用 DQN 操作 agent 打游戏}
+
+所以只要有了 DQN，把 DQN 训练好，就可以用 DQN 自动控制超级玛丽，可以打赢游戏。整个流程是这样的：
+
+\begin{enumerate}[leftmargin=2.2em,itemsep=2pt]
+  \item 当前观测到状态 $s_t$，用 DQN 把 $s_t$ 作为输入，给所有的动作打分，选出分数最高的动作作为 $a_t$。
+  \item agent 执行 $a_t$ 这个动作后，环境会改变状态，用状态转移函数 $p$ 来随机抽一个新的状态 $s_{t+1}$；
+        环境还会告诉我们这一步的奖励 $r_t$。奖励可以是正的、可以是负的、也可以是零；奖励就是强化学习中的\textbf{监督信号}，
+        DQN 要靠这些奖励来训练。
+  \item 有了新的状态 $s_{t+1}$，DQN 再对所有的动作打分，agent 选择分数最高的动作作为 $a_{t+1}$。
+  \item agent 执行 $a_{t+1}$ 后，环境会再更新状态 $S$，还会再给一个奖励 $R$。然后还是重复这个过程：
+        让 DQN 给动作打分，agent 选择分数最高的动作来执行，然后环境再更新状态 $S$、再给奖励 $R$，
+        不断重复这个过程，一直到游戏结束。
+\end{enumerate}
+
+\section{TD 学习：先用一个开车的例子}
+
+怎么训练 DQN 呢？最常用的就是 TD 算法，全称 Temporal Difference Learning（时序差分学习）。
+TD 算法不是那么容易理解，所以我先来用一个实际问题做类比。
+
+我想要开车从纽约（NYC）到亚特兰大（Atlanta）。我有一个模型 $Q$，参数是 $\bw$，它可以预测出开车出行的时间开销。
+我现在又从纽约出发了，这个模型告诉我，要开车 1000 分钟才能到亚特兰大。这个模型一开始不是很准确，甚至是纯随机的；
+但是随着更多人用这个模型、得到更多数据、更多训练，这个模型就会越来越准，会像谷歌地图一样准确。
+问题是这样的：我需要什么样的数据呢？有了数据之后，我又该如何更新模型参数呢？
+
+\subsection*{最朴素（naive）的办法：跑完全程再更新}
+
+这个是最简单的办法。首先出发之前让模型做一个预测，记作是小 $q$，模型告诉我从纽约到亚特兰大要花 1000 分钟，所以 $q=1000$。
+我这就出发了，我到了亚特兰大，我看一下手表，发现我其实只用了 860 分钟。这里的 $q$ 是模型的预测，而 $y$ 是我真实的时间开销，
+于是我把 $y$ 作为 target（目标）。$q$ 跟 $y$ 不太一样，$q$ 比 $y$ 大了 140 分钟，这就说明我的模型预测有了偏差，比我实际的时间 $y$ 要多。
+这就造成 loss（损失）。损失定义为 $q$ 和 $y$ 的平方差，记作 $L$：
+\[
+L=\tfrac{1}{2}\,(q-y)^2 .
+\]
+我们对 loss $L$ 关于模型参数 $\bw$ 求导，然后把导数用链式法则展开。$L$ 是 $q$ 的函数，$q$ 是 $\bw$ 的函数，所以 $L$ 对 $\bw$ 求导，
+就等于 $q$ 对 $\bw$ 求导再乘以 $L$ 对 $q$ 求导，你可以自己检验一下，很容易：
+\[
+\frac{\partial L}{\partial \bw}=\frac{\partial q}{\partial \bw}\cdot\frac{\partial L}{\partial q}
+=(q-y)\cdot\frac{\partial Q(\bw)}{\partial \bw}.
+\]
+梯度求出来了，我们就可以用梯度下降来更新模型参数 $\bw$：
+\[
+\bw_{t+1}=\bw_t-\alpha\cdot\frac{\partial L}{\partial \bw}\Big|_{\bw=\bw_t}.
+\]
+这里 $\alpha$ 叫做学习率，或者叫步长。假如我们用 $\bw_{t+1}$ 代替 $\bw_t$ 做一次预测，那么预测值会更接近真实值 $y=860$，
+这是因为梯度下降减小了 loss，让预测值离真实值 $y$ 更近了。
+
+可是这种算法比较 naive：我必须完成整个旅途，我才能对模型做一次更新。我问个问题：假如我不完成旅行，我走到半路我就不走了，
+那我还有没有办法对模型做一次更新呢？
+
+\section{TD 算法：走到半路也能更新}
+
+我从纽约开车去亚特兰大，我会途经 Washington DC，就是美国首都。假如我到了 DC，我的车就抛锚了，我在 DC 修了三天车，
+假期结束了，很遗憾我没办法去亚特兰大了，我压根就没到亚特兰大。那我有没有办法利用从纽约到 DC 这一小段旅途来改进模型呢？
+答案是：可以的。我们可以用 TD 算法来做这件事。
+
+我出发的时候模型做了预测，模型说从纽约开车到亚特兰大要花 1000 分钟，这个 1000 就是模型的估计。当我开车到 DC 的时候，
+我一看表发现自己已经花了 300 分钟了，这个 300 分钟是真实的观测。模型这时候又告诉我了：从 DC 开车到亚特兰大要花 600 分钟。
+
+\begin{center}
+\begin{tikzpicture}[>=Stealth,font=\small]
+  \node[draw,fill=green!45!black,text=white,minimum size=0.45cm] (nyc) at (0,0) {};
+  \node[right=0.1cm of nyc] {NYC};
+  \node[draw,fill=green!45!black,text=white,minimum size=0.45cm] (dc) at (0,-2) {};
+  \node[right=0.1cm of dc] {DC};
+  \node[draw,fill=green!45!black,text=white,minimum size=0.45cm] (atl) at (0,-4.4) {};
+  \node[right=0.1cm of atl] {Atlanta};
+  \draw[->,thick] (nyc) -- node[left,text=blue]{300 min（actual）} (dc);
+  \draw[->,thick] (dc) -- node[left,text=red]{600 min（estimate）} (atl);
+\end{tikzpicture}
+\end{center}
+
+回顾一下：$Q(\bw)=1000$ 是模型最初的预测，模型最初告诉我从纽约开车到亚特兰大要花 1000 分钟；我实际上花了 300 分钟开车到 DC；
+模型告诉我还需要 600 分钟才能到亚特兰大。根据模型新的预测，我知道我的总时间是 $300+600=900$ 分钟，比原本 1000 分钟的估计要快了 100 分钟。
+
+在 TD 算法里面，这个新的估计 900 分钟就叫做 \textbf{TD target}。TD target 900 分钟虽然也是个估计，未必是实际情况，
+但是它比最初的 1000 分钟要更可靠。最初的估计 1000 分钟纯粹就是个估计，没有事实成分在里面；
+而 TD target 900 分钟虽然也是个估计，但其中有事实的成分——其中 300 分钟就是实际的观测。当我越接近亚特兰大，
+TD target 就越准确、越接近真实值：要是我离亚特兰大只剩 10 公里了，这时候 TD target 跟我真实的时间开销最多就差几分钟。
+所以 TD target 比出发前的估计要更准确，我越接近亚特兰大，TD target 就越准。
+
+用 TD target 的话，我不用跑完整个路程去知道真实的时间开销。我到了 DC，我算出 TD target $y=900$，我就可以更新模型参数了。
+我假装 $y=900$ 就是真实观测（ground truth），我把 $y$ 作为 target。损失函数就是模型最初的估计 $Q(\bw)=1000$
+与 TD target $y=900$ 之间差的平方：
+\[
+L=\tfrac{1}{2}\,\bigl(Q(\bw)-y\bigr)^2 .
+\]
+这里最初的估计 $Q(\bw)$ 与 TD target $y$ 之间的差，叫做 \textbf{TD error}（TD 误差）。这里 TD error $=1000-900=100$。
+然后算梯度，用 loss $L$ 关于 $\bw$ 求导，你可以自己用链式法则展开，会得到这样的结果：TD error 乘以 $Q$ 对 $\bw$ 的导数。
+算出来梯度，用梯度下降来更新一次模型参数，新的模型参数 $\bw_{t+1}=\bw_t-\alpha\cdot$梯度。
+
+\subsection*{TD 算法为什么有道理}
+
+我们来思考一个问题：TD 算法有什么道理呢？我换一个角度来解释。模型估计从纽约到亚特兰大要花 1000 分钟，
+从 DC 到亚特兰大要花 600 分钟，两者的差等于 400 分钟。所以我们可以这样认为：模型估计从纽约到 DC 要花 400 分钟。
+我开车到达 DC，我一看表，发现我只花了 300 分钟，这比预计的 400 分钟要快。预计时间 400 分钟与真实时间 300 分钟之间的差，
+这 100 分钟就是 TD error，这跟我们之前算的 TD error 完全相等。
+
+TD 算法的目标是什么呢？TD 算法的目标就是让 TD error 尽量接近 0。这很有道理对吧——TD error 等于 0，就意味着预计时间与实际时间相等，
+这是最理想的状况。所以 TD 算法要用梯度下降来减小 TD error。
+
+\section{把 TD 算法用到 DQN 上}
+
+刚才我们学了 TD 算法，有了 TD 算法，即使不完成旅途也能更新模型参数。把 TD 算法用来学习 DQN 是相同的道理：
+我不需要打完游戏，我就能更新 DQN 的参数。那么怎样才能把 TD 算法用来学习 DQN 呢？
+
+刚才的例子里面要用到这样一个公式，有这样一个公式才能使用 TD 算法。左边是从纽约到亚特兰大整个旅途的时间，
+右边是两段分别的时间：第一段是纽约到 DC 的时间，第二段是 DC 到亚特兰大的时间。理想情况下左右两边应该相等：
+\[
+T_{\text{NYC}\to\text{ATL}}\;\approx\;\underbrace{T_{\text{NYC}\to\text{DC}}}_{\text{actual time}}+\underbrace{T_{\text{DC}\to\text{ATL}}}_{\text{model's estimate}}.
+\]
+我从纽约到亚特兰大整个的时间，应该等于第一段纽约到 DC 的时间，加上第二段 DC 到亚特兰大的时间。其中整个旅途的时间
+与第二段路程的时间都是模型的估计，而第一段旅途的时间则是真实的观测——我看了表得知，从纽约到 DC 实际花了 300 分钟。
+
+想要用 TD 算法，必须要用类似这样的公式：等式左边有一项，右边有两项，右边的两项中有一项是真实观测到的。
+在深度强化学习中，也有这样一个公式：
+\[
+Q(s_t,a_t;\bw)\;\approx\;\underbrace{r_t}_{\text{actual reward}}+\gamma\cdot\underbrace{Q(s_{t+1},a_{t+1};\bw)}_{\text{model's estimate}}.
+\]
+等式左边是 DQN 在 $t$ 时刻做的估计，这是未来奖励总和的期望，这相当于纽约到亚特兰大的总时间。等式右边有一项 $r_t$，
+这是真实观测到的奖励，这是真实的，相当于我从纽约开车到 DC 真实花费的 300 分钟。等式右边第二项 $Q(s_{t+1},a_{t+1};\bw)$，
+是 DQN 在 $t+1$ 时刻做的估计，相当于从 DC 到亚特兰大的预计时间。
+
+\subsection*{为什么强化学习里有这样一个公式}
+
+接下来我解释一下，为什么强化学习有这样一个公式。我就不做严格证明了，为了方便大家理解，我解释的不太严谨，
+大家理解主要想法就好，不要纠结细节问题。
+
+回顾一下 discounted return（折扣回报）。根据定义，折扣回报 $U_t$ 可以写成这种形式：
+\[
+U_t = R_t + \gamma R_{t+1} + \gamma^2 R_{t+2} + \gamma^3 R_{t+3} + \gamma^4 R_{t+4} + \cdots
+\]
+这里的 $R$ 是环境给的奖励，$\gamma$ 是一个介于 0 和 1 之间的折扣率。从第二项开始，每一项里都有 $\gamma$ 对吧——
+这一个有 $\gamma$，这一个有 $\gamma^2$，这一个有 $\gamma^3$，这一个有 $\gamma^4$。现在我们把一个 $\gamma$ 给提取出来，
+这些项就可以写成 $\gamma$ 乘以括号里的内容了：上面这些项消掉一个 $\gamma$，就是括号里的内容——$\gamma$ 消掉了就没了，
+$\gamma^2$ 消掉一个 $\gamma$ 就变成了 $\gamma$，$\gamma^3$ 消掉一个 $\gamma$ 就变成了 $\gamma^2$，$\gamma^4$ 消掉一个 $\gamma$ 就变成了 $\gamma^3$：
+\[
+U_t = R_t + \gamma\cdot\bigl(\,R_{t+1} + \gamma R_{t+2} + \gamma^2 R_{t+3} + \gamma^3 R_{t+4} + \cdots\,\bigr).
+\]
+提取出 $\gamma$ 之后，后面这些项写成了 $\gamma$ 乘以括号里的内容。括号里的内容是什么呢？如果你再用一下折扣回报 $U$ 的定义，
+不难发现括号里的内容就是 $U_{t+1}$，也就是在 $t+1$ 时刻的 discounted return：
+\[
+U_{t+1}=R_{t+1}+\gamma R_{t+2}+\gamma^2 R_{t+3}+\gamma^3 R_{t+4}+\cdots
+\]
+因此我们得到一个等式：
+
+\begin{tcolorbox}[colback=red!4,colframe=red!45,title=\textbf{Identity（关键恒等式）}]
+\[
+U_t = R_t + \gamma\cdot U_{t+1}.
+\]
+\end{tcolorbox}
+
+这个等式反映了相邻两个折扣回报之间的关系：$t$ 时刻的回报 $U_t$ 等于奖励 $R_t$ 加上 $\gamma$ 乘以 $t+1$ 时刻的回报 $U_{t+1}$。
+
+现在我们要把 TD 算法用到 DQN 上。在 $t$ 时刻，DQN 输出的值 $Q(s_t,a_t;\bw)$ 是对 $U_t$ 做出的估计，
+这就像是我从纽约出发前模型做的预测，告诉我纽约到亚特兰大的总时间。在下一时刻，DQN 输出的值 $Q(s_{t+1},a_{t+1};\bw)$
+是对 $U_{t+1}$ 的估计，这就像是我开车到了 DC，模型预测 DC 到亚特兰大这第二段路程的时间。
+
+我们已经知道了 $U_t$ 和 $U_{t+1}$ 存在这样一个关系：$U_t=R_t+\gamma\cdot U_{t+1}$。所以 $U_t$ 的期望约等于 $R_t$ 加上 $U_{t+1}$ 的期望，
+于是我们可以得到这样一个关系——DQN 在 $t$ 时刻做出的预测 $Q(s_t,a_t;\bw)$ 约等于奖励 $r_t$ 加上 $\gamma$ 乘以下一个时刻做出的预测：
+
+\begin{tcolorbox}[colback=gray!6,colframe=gray!55,title=\textbf{TD learning for DQN}]
+DQN 的输出 $Q(s_t,a_t;\bw)$ 是 $\E[U_t]$ 的估计；\quad DQN 的输出 $Q(s_{t+1},a_{t+1};\bw)$ 是 $\E[U_{t+1}]$ 的估计。因此：
+\[
+\underbrace{Q(s_t,a_t;\bw)}_{\text{Prediction（预测）}}\;\approx\;\underbrace{r_t+\gamma\cdot Q(s_{t+1},a_{t+1};\bw)}_{\text{TD target}}.
+\]
+\end{tcolorbox}
+
+这个关系是怎么得到的呢？左边这一项是 DQN 对 $U_t$ 的近似，右边的是 DQN 对 $U_{t+1}$ 的近似；因为 $U_t=R_t+\gamma\cdot U_{t+1}$，
+所以左边和右边比较接近。左边是在 $t$ 时刻做出的估计；到了 $t+1$ 时刻，我们已经真实观测到了奖励 $r_t$，
+而 $Q(s_{t+1},a_{t+1};\bw)$ 是 DQN 在 $t+1$ 时刻做出的预计，右边这两项的加和更加接近真相，所以我们把它作为 TD target。
+左边这一项 $Q$ 就像是出发之前模型预计从纽约到亚特兰大的总时间；右边就像是我开车到了 DC，用第一段的真实驾驶时间
+加上下一段的预计时间，这两者的加合就是 TD target。
+
+\section{用 TD 训练 DQN}
+
+好了，有了 prediction 和 TD target，我们就可以更新 DQN 的模型参数了。在 $t$ 时刻，模型做出了预测 $Q(s_t,a_t;\bw_t)$，
+这里的 $s_t$ 是当前的状态，$a_t$ 是已经做出的动作，$\bw_t$ 是当前的模型参数。到了 $t+1$ 时刻，我们观测到了真实的奖励 $r_t$，
+还观测到了新的状态 $s_{t+1}$；有了状态 $s_{t+1}$，我们就可以用 DQN 算出下一个动作 $a_{t+1}$ 了。
+
+在 $t+1$ 时刻，我们知道了 $r_t$、$s_{t+1}$ 还有 $a_{t+1}$ 的值，这时候我们就可以计算 TD target，记作 $y_t$，
+它等于奖励 $r_t$ 加上 $\gamma$ 乘以 $t+1$ 时刻 DQN 做出的预测。$t+1$ 时刻的动作 $a_{t+1}$ 是怎么算出来的呢？
+DQN 对每一个动作打分，分数最高的那个动作就被选出来，作为 $a_{t+1}$。所以 $Q(s_{t+1},a_{t+1};\bw_t)$
+就等于对 $Q$ 函数关于 $A$ 求最大化。因此 TD target 可以写成：
+\begin{align*}
+y_t &= r_t + \gamma\cdot Q(s_{t+1},a_{t+1};\bw_t)\\
+    &= r_t + \gamma\cdot \max_{a} Q(s_{t+1},a;\bw_t).
+\end{align*}
+我们希望预测 $Q(s_t,a_t;\bw)$ 尽量接近 TD target $y_t$，我们把两者差的平方 $L_t$ 作为 loss，然后算 $L_t$ 关于模型参数 $\bw$ 的导数，
+然后做一次梯度下降来更新模型参数 $\bw$。做梯度下降的原因，是为了让这个 loss 减小：
+\[
+L_t=\tfrac{1}{2}\bigl[\,Q(s_t,a_t;\bw)-y_t\,\bigr]^2 ,\qquad
+\bw_{t+1}=\bw_t-\alpha\cdot\frac{\partial L_t}{\partial \bw}\Big|_{\bw=\bw_t}.
+\]
+
+\section{算法总结：TD 学习的一次迭代}
+
+这节课内容基本讲完了，最后总结一下。这节课讲了价值学习（Value-Based Reinforcement Learning）。
+这节课用到了最优动作价值函数（Optimal Action-Value Function）这个概念：首先对回报 $U$ 求期望，
+把除了 $S_t$ 和 $A_t$ 之外的随机变量全部用期望给去掉；然后再关于策略函数 $\pi$ 求一个最大化，去掉了 $\pi$，
+得到的 $Q^\star$ 函数就跟 $\pi$ 没有关系了。$Q^\star$ 函数可以基于当前状态 $S_t$ 对所有动作打分，分数就能反映每一个动作的好坏程度。
+只要有了 $Q^\star$ 函数，就可以用 $Q^\star$ 函数来控制 agent 运动，每一个时刻 agent 只需要选出分数最高的动作、执行这个动作就好了。
+
+然而实际上我们并没有 $Q^\star$ 函数，价值学习的目标就是学出一个函数来近似 $Q^\star$。DQN 就是用一个神经网络来近似 $Q^\star$ 函数，
+把这个 DQN 记作是 $Q(s,a;\bw)$，这里的 $\bw$ 是神经网络的参数。DQN 的输入是观测到的状态 $s$，
+比如超级玛丽游戏中的画面就是状态 $s$；DQN 的输出是对每一个动作 $a$ 的打分。超级玛丽游戏中 agent 能做左、右、上三个动作，
+所以 DQN 的输出就是一个 $3\times 1$ 的向量。一开始 DQN 的模型参数都是随机的，agent 会根据 DQN 的指导不断地尝试，
+有时获得正奖励、有时获得负奖励；强化学习就是通过奖励来更新模型参数，让模型越来越好。
+
+怎么样通过奖励来更新模型参数呢？这节课讲了 TD 算法，TD 是学习 DQN 最常用的算法。TD 算法不断重复下面这个过程：
+
+\begin{tcolorbox}[colback=gray!4,colframe=gray!60,title=\textbf{Algorithm：One iteration of TD learning（TD 学习的一次迭代）}]
+\begin{enumerate}[leftmargin=2em,itemsep=3pt]
+  \item 观测到当前的状态 $s_t$ 和已经执行的动作 $a_t$。
+  \item 用 DQN 做一次计算：输入是状态 $s_t$，输出是对动作 $a_t$ 的打分，把输出记作 $q_t=Q(s_t,a_t;\bw_t)$。
+  \item 用反向传播对 DQN 求导，得到梯度 $d_t=\dfrac{\partial Q(s_t,a_t;\bw)}{\partial \bw}\Big|_{\bw=\bw_t}$。
+        TensorFlow 和 PyTorch 都可以自动求梯度。
+  \item 由于 agent 已经执行了动作 $a_t$，环境会更新状态 $S$ 并且给出奖励 $r_t$。有了状态 $s_{t+1}$ 和奖励 $r_t$，
+        我们就可以用这个公式求出 TD target：
+        \[
+        y_t=r_t+\gamma\cdot \max_{a} Q(s_{t+1},a;\bw_t).
+        \]
+  \item 最后做一次梯度下降，更新模型参数 $\bw$。梯度等于预测值 $q_t$ 和 TD target $y_t$ 之间的差，再乘以 $d_t$：
+        \[
+        \bw_{t+1}=\bw_t-\alpha\cdot(q_t-y_t)\cdot d_t.
+        \]
+\end{enumerate}
+\end{tcolorbox}
+
+这样就完成了一次 TD 算法迭代。每当得到一个 reward $r_t$，就可以做这样一次算法迭代，更新一次模型参数 $\bw$。
+
+\section{演示：用 DQN 玩 Breakout}
+
+最后给大家看一个视频，这个视频是 DeepMind 发布的，他们用 DQN 玩游戏 Breakout（打砖块）。这个游戏里 agent 是球拍，
+可以左右移动，agent 要争取接住球，并且把上面的砖块打碎。一开始的时候 agent 表现很差，根本接不住球——你看没接住，又没接住。
+随着游戏的次数增加，agent 表现会越来越好：玩了 400 次之后，基本总是能接住球了，嗯又接住了，基本总是能接住球。
+玩了 600 次之后，agent 变得非常聪明——你们等会看一下，agent 学会了一个高级技巧：在左上方打一个洞，
+通过打洞可以让球从洞里钻进去，这样一次可以消掉很多块砖头。DQN 能学会这个高级技巧，靠的就是分数：
+用连击去消掉砖块，奖励分数非常高。你看它总是从两边让球上去。
+
+这节课就讲到这里。下节课我们学策略学习（Policy-Based Reinforcement Learning）。
+
+\end{document}

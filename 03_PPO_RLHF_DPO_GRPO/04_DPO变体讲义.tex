@@ -1,0 +1,359 @@
+% !TEX program = xelatex
+\documentclass[11pt]{ctexart}
+\usepackage{amsmath,amssymb,amsthm,mathtools}
+\usepackage{geometry}
+\geometry{a4paper,margin=2.4cm}
+\usepackage{enumitem}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,shapes.geometric,shapes.symbols}
+\usepackage[most]{tcolorbox}
+\usepackage{listings}
+\lstset{basicstyle=\ttfamily\small,breaklines=true,columns=fullflexible,
+  keywordstyle=\color{blue!70!black},commentstyle=\color{green!45!black},
+  showstringspaces=false,frame=single,framesep=4pt,rulecolor=\color{gray!40}}
+
+\newcommand{\E}{\mathbb{E}}
+\newcommand{\D}{\mathcal{D}}
+\newcommand{\KL}{D_{\mathrm{KL}}}
+\newcommand{\sig}{\sigma}
+\newcommand{\pith}{\pi_\theta}
+\newcommand{\piref}{\pi_{\mathrm{ref}}}
+\newcommand{\yw}{y_w}
+\newcommand{\yl}{y_l}
+
+\begin{document}
+
+\section{DPO 的缺陷及其变体：DPOP、SimPO、LD-DPO、IPO、ORPO、KTO}
+
+大家好，这一节接着上一节 DPO 往下讲。上一节我们已经知道，DPO 直接从偏好数据出发优化策略，不再像传统基于 PPO 的 RLHF 那样额外训练 reward model，也不需要再用 PPO 做在线强化学习。DPO 的形式很漂亮，训练也很方便，但它并不是没有问题。围绕 DPO 的几个缺陷，后续出现了很多变体。
+
+本节主要讲三个主要缺陷，以及围绕这些缺陷出现的六个算法：DPOP、SimPO、LD-DPO、IPO、ORPO 和 KTO。它们分别试图解决不同问题：正例概率也可能被压低、长度偏置、过拟合、是否需要 SFT、是否需要成对偏好数据等。
+
+\subsection{回顾 DPO 的基本形式}
+
+先把 DPO 的核心公式写出来。对一个偏好样本 \((x,\yw,\yl)\)，其中 \(\yw\) 是人类更偏好的回答，\(\yl\) 是不偏好的回答。DPO loss 为
+\begin{equation}
+\mathcal{L}_{\mathrm{DPO}}(\theta)
+=
+-\E_{(x,\yw,\yl)\sim \D}
+\log \sig\left[
+\beta \log\frac{\pith(\yw\mid x)}{\piref(\yw\mid x)}
+-
+\beta \log\frac{\pith(\yl\mid x)}{\piref(\yl\mid x)}
+\right].
+\end{equation}
+
+这里可以定义 DPO 的隐式奖励：
+\begin{equation}
+\hat r_\theta(x,y)
+=
+\beta \log\frac{\pith(y\mid x)}{\piref(y\mid x)}.
+\end{equation}
+于是 DPO loss 可以写成
+\begin{equation}
+\mathcal{L}_{\mathrm{DPO}}
+=
+-\E\log\sig\left(
+\hat r_\theta(x,\yw)-\hat r_\theta(x,\yl)
+\right).
+\end{equation}
+
+理想情况下，我们希望训练后出现两个方向的变化：
+\[
+\pith(\yw\mid x)\uparrow,\qquad
+\pith(\yl\mid x)\downarrow.
+\]
+也就是说，偏好回答概率升高，不偏好回答概率降低。但是 DPO 的损失函数只看“差值”，这会引出第一个缺陷。
+
+\subsection{缺陷一：偏好回答和不偏好回答的概率可能一起下降}
+
+DPO 优化的是两项 log 概率比的差值：
+\[
+\log\frac{\pith(\yw\mid x)}{\piref(\yw\mid x)}
+-
+\log\frac{\pith(\yl\mid x)}{\piref(\yl\mid x)}.
+\]
+只要这个差值变大，loss 就会下降。问题在于，差值变大并不等价于“\(\yw\) 概率升高、\(\yl\) 概率降低”。还有一种情况也能让差值变大：二者一起下降，但 \(\yl\) 降得更多。
+
+例如原本有
+\[
+\log\pith(\yw\mid x)=-5,\qquad
+\log\pith(\yl\mid x)=-6,
+\]
+差值是 \(1\)。训练后可能变成
+\[
+\log\pith(\yw\mid x)=-8,\qquad
+\log\pith(\yl\mid x)=-12,
+\]
+差值变成 \(4\)。DPO loss 会认为这是好事，因为偏好回答相对不偏好回答更强了；但从绝对概率看，偏好回答 \(\yw\) 也被压低了。这就和我们原本“提高好回答概率”的期待不一致。
+
+这个现象在偏好回答和不偏好回答非常接近时尤其容易发生。比如
+\[
+\yw:\ 2+2=4,\qquad \yl:\ 2+2=5.
+\]
+这两个回答编辑距离很近，只差一个 token。如果 DPO 的梯度为了压低 \(\yl\)，把一段共享前缀或者相近 token 模式一起压下去，就可能连 \(\yw\) 也一起抑制。这类现象被称为 likelihood displacement，概率错位。如果概率质量从偏好回答转移到其他具有相反含义或不该鼓励的回答上，就会造成 unintentional unalignment。
+
+\subsection{DPOP：防止正例概率低于参考模型}
+
+DPOP 的想法很直接：既然 DPO 可能把 chosen 的概率也压低，那就显式加一个惩罚，要求模型不要把偏好回答的概率压到参考模型以下。课件中的 DPOP loss 为
+\begin{equation}
+\mathcal{L}_{\mathrm{DPOP}}
+=
+\mathcal{L}_{\mathrm{DPO}}
++
+\lambda\cdot
+\max\left(
+0,\,
+\log\piref(\yw\mid x)-\log\pith(\yw\mid x)
+\right).
+\end{equation}
+
+这一项只在
+\[
+\log\pith(\yw\mid x)<\log\piref(\yw\mid x)
+\]
+时起作用。也就是说，如果当前模型给 chosen 回答的概率已经低于参考模型，DPOP 就会惩罚它；如果 chosen 概率没有低于参考模型，这个额外项就是 0。
+
+直觉上，DPOP 给 DPO 加了一条底线：你可以压低 rejected，但不能用“把 chosen 也压低，只是 rejected 压得更多”的方式来刷低 loss。模型在训练过程中必须努力保持正例概率不低于初始参考水平。这就是 DPOP 用来修正 DPO 第一类缺陷的核心机制。
+
+\subsection{缺陷二：length bias，长度偏置}
+
+DPO 的第二个常见缺陷是 length bias，也就是长度偏置。训练后的模型可能变得非理性冗长：即使是一些简单问题，它也更喜欢长篇大论；即使明确要求简洁，仍然输出可以压缩的过长回答。
+
+长度偏置一般有两类来源。第一类来自数据本身。人类标注偏好时，有时更容易偏好更长的回答，因为长回答看起来信息更多，也更像是在降低误解风险，或者提供更多情感连接。第二类来自 DPO 算法本身。DPO 的隐式奖励使用的是序列级 log 概率：
+\begin{equation}
+\hat r_\theta(x,y)=
+\beta\log\frac{\pith(y\mid x)}{\piref(y\mid x)}.
+\end{equation}
+而序列概率是 token 概率的连乘：
+\begin{equation}
+\pith(y\mid x)=
+\prod_{t=1}^{|y|}
+p_\theta(y_t\mid x,y_{<t}).
+\end{equation}
+所以 log 概率比可以展开成 token 级求和：
+\begin{equation}
+\hat r_\theta(x,y)
+=
+\beta\sum_{t=1}^{|y|}
+\log
+\frac{p_\theta(y_t\mid x,y_{<t})}
+{p_{\mathrm{ref}}(y_t\mid x,y_{<t})}.
+\end{equation}
+
+这意味着序列越长，隐式奖励就是越多 token 项的总和。DPO 的训练目标又希望 winning sequence 的隐式奖励总和更大，于是模型可能学会通过变长来获得更大的序列级分数。这就是算法层面的 length bias，也可以看成一种 reward hacking。
+
+\subsection{SimPO：长度归一化并移除参考模型}
+
+SimPO 针对长度偏置做了一个非常直接的修改：使用长度归一化后的平均 log probability，而不是整条序列的 log probability 总和。这样长回答不会因为 token 多而天然占便宜。
+
+可以把 SimPO 的奖励理解为
+\begin{equation}
+r_{\mathrm{SimPO}}(x,y)
+=
+\frac{1}{|y|}
+\sum_{t=1}^{|y|}
+\log p_\theta(y_t\mid x,y_{<t}).
+\end{equation}
+它还有一个明显特征：reference-free，也就是移除参考模型。不再显式比较 \(\pith\) 与 \(\piref\)，而是直接使用当前模型对回答的平均 log probability。
+
+SimPO 的偏好目标可以概括为
+\begin{equation}
+-\log\sig\left(
+\beta\left[
+r_{\mathrm{SimPO}}(x,\yw)
+-
+r_{\mathrm{SimPO}}(x,\yl)
+-
+\gamma
+\right]\right),
+\end{equation}
+其中 \(\gamma\) 是 margin。它要求 chosen 的归一化分数不仅要高于 rejected，还要高出一个 margin。长度归一化缓解了 DPO 的长回答偏置；reference-free 则让训练流程更简单。
+
+\subsection{LD-DPO：降低超长部分权重}
+
+LD-DPO 的思路不是完全改掉 DPO，而是专门处理长回答里的“超长部分”。给定一对回答，长度分别为 \(l_w,l_l\)。先令
+\[
+l_p=\min(l_w,l_l).
+\]
+这个 \(l_p\) 可以看作两条回答的公共长度边界。LD-DPO 把回答分成两段：前 \(l_p\) 个 token 是公共长度部分，后面的 token 是超长部分。
+
+原本序列概率可以写成
+\begin{equation}
+\pi_\theta(y\mid x)
+=
+\prod_{i=1}^{l_p}p_\theta(y_i\mid x,y_{<i})
+\cdot
+\prod_{i=l_p+1}^{l}p_\theta(y_i\mid x,y_{<i}).
+\end{equation}
+LD-DPO 修改超长部分，把它的权重降下来：
+\begin{equation}
+\widehat{\pi}_\theta(y\mid x)
+=
+\prod_{i=1}^{l_p}p_\theta(y_i\mid x,y_{<i})
+\cdot
+\prod_{i=l_p+1}^{l}
+p_\theta(y_i\mid x,y_{<i})^\alpha,
+\qquad 0<\alpha<1.
+\end{equation}
+取 log 后更清楚：
+\begin{equation}
+\log\widehat{\pi}_\theta(y\mid x)
+=
+\sum_{i=1}^{l_p}\log p_i
++
+\alpha\sum_{i=l_p+1}^{l}\log p_i.
+\end{equation}
+
+这表示公共长度部分按原权重计算，超长部分只按 \(\alpha\) 倍权重计算。这样既保留了 DPO 的基本结构，又削弱了“越长越占便宜”的倾向。
+
+\subsection{缺陷三：过拟合与 IPO}
+
+DPO 的第三个问题是过拟合。课件里用一个函数 \(h_\pi\) 来表示 DPO 中的 log 概率比差：
+\begin{equation}
+h_\pi(y,y',x)
+=
+\log\pi(y\mid x)-\log\pi(y'\mid x)
+-\log\piref(y\mid x)+\log\piref(y'\mid x).
+\end{equation}
+DPO loss 可以写成
+\begin{equation}
+-\log\sig\left(\beta h_\pi(\yw,\yl,x)\right).
+\end{equation}
+
+由于 logistic loss 会不断鼓励 margin 变大，如果数据里有噪声或偏好标注并不可靠，模型可能持续把某些样本的差距拉得过大，从而过拟合偏好数据。IPO，Identity Preference Optimization，尝试给这个差距设置一个目标间隔，而不是无限拉大。
+
+课件中 IPO 的目标形式可以写成
+\begin{equation}
+\E_{(\yw,\yl,x)\sim\D}
+\left[
+h_\pi(\yw,\yl,x)-\frac{1}{2\tau}
+\right]^2.
+\end{equation}
+这里的
+\[
+\frac{1}{2\tau}
+\]
+就是目标间隔。IPO 不再是“margin 越大越好”，而是让 \(h_\pi\) 接近一个合适的目标值。这样可以减少在偏好数据上的过度自信，从而缓解过拟合。
+
+\subsection{ORPO：把 SFT 和偏好优化合成一个阶段}
+
+ORPO，全称 Odds Ratio Preference Optimization。它的一个重要特点是 monolithic、reference-free。也就是说，它不需要单独的参考模型，也希望在一个阶段里同时完成过去 SFT 和 DPO 两个阶段的事情。
+
+为什么需要 ORPO？传统 SFT 只在 chosen response 上做监督学习，它会提高 chosen 的概率。但如果 rejected 和 chosen 共享很多模式，或者数据处理方式不区分二者，普通 SFT 本身并不能显式降低 rejected 的概率。也正因为 SFT 不能区分 chosen 和 rejected，后面才需要 RLHF 或 DPO。
+
+ORPO 的损失函数写成两部分：
+\begin{equation}
+\mathcal{L}_{\mathrm{ORPO}}
+=
+\E_{(x,\yw,\yl)}
+\left[
+\mathcal{L}_{\mathrm{SFT}}
++
+\lambda\mathcal{L}_{\mathrm{OR}}
+\right].
+\end{equation}
+第一项是普通 SFT，用来提高 chosen response 的 likelihood。第二项是 odds ratio loss，用来区分 chosen 和 rejected。
+
+ORPO 定义胜算为
+\begin{equation}
+\mathrm{odds}_\theta(y\mid x)
+=
+\frac{P_\theta(y\mid x)}
+{1-P_\theta(y\mid x)}.
+\end{equation}
+为了避免长度问题，序列概率常写成平均 log probability：
+\begin{equation}
+\log P_\theta(y\mid x)
+=
+\frac{1}{m}
+\sum_{t=1}^{m}
+\log P_\theta(y_t\mid x,y_{<t}).
+\end{equation}
+OR loss 为
+\begin{equation}
+\mathcal{L}_{\mathrm{OR}}
+=
+-\log\sig\left(
+\log
+\frac{\mathrm{odds}_\theta(\yw\mid x)}
+{\mathrm{odds}_\theta(\yl\mid x)}
+\right).
+\end{equation}
+当偏好响应的胜算远大于不偏好响应时，这个损失趋于最小。也就是说，ORPO 一边做 SFT 保持生成能力，一边用 odds ratio 拉开 chosen 和 rejected。
+
+\subsection{KTO：不再需要成对偏好}
+
+KTO 的特点是不再需要成对偏好数据。它只需要一个二值标签：这个回答是 desirable，还是 undesirable。这样的数据在很多业务场景里更容易得到，比如评论区点赞和点踩。
+
+如果已有 DPO 的偏好数据 \((x,\yw,\yl)\)，也可以把它拆成两条二值样本：\((x,\yw,\mathrm{desirable})\) 和 \((x,\yl,\mathrm{undesirable})\)。如果已有的是打分数据，也可以通过阈值、均值、中位数，或者按分数映射成伯努利分布，转成二值标签。
+
+KTO 也使用类似 DPO 的隐式奖励：
+\begin{equation}
+r_{\mathrm{KTO}}(x,y)
+=
+\beta\log\frac{\pith(y\mid x)}{\piref(y\mid x)}.
+\end{equation}
+但它引入一个参考点：
+\begin{equation}
+z_{\mathrm{ref}}
+=
+\E_{x'\sim\D}
+\beta\KL\left(
+\pith(\cdot\mid x')\|\piref(\cdot\mid x')
+\right).
+\end{equation}
+再定义相对奖励
+\[
+z=r_{\mathrm{KTO}}(x,y)-z_{\mathrm{ref}}.
+\]
+如果样本是 desirable，就希望它的奖励高于参考点：
+\begin{equation}
+v_{\mathrm{KTO}}=\sig(r_{\mathrm{KTO}}-z_{\mathrm{ref}}).
+\end{equation}
+如果样本是 undesirable，就希望它低于参考点：
+\begin{equation}
+v_{\mathrm{KTO}}=\sig(z_{\mathrm{ref}}-r_{\mathrm{KTO}}).
+\end{equation}
+KTO 的损失可以概括为
+\begin{equation}
+L_{\mathrm{KTO}}(\pith,\piref)
+=
+\E_{(x,y)\sim\D}
+w(y)\left(1-v_{\mathrm{KTO}}(x,y;\beta)\right),
+\end{equation}
+其中样本权重 \(w(y)\) 会根据 desirable 或 undesirable 取不同权重，例如 desirable 用 \(\lambda_D\)，undesirable 用 \(\lambda_U\)。
+
+\subsection{KTO 为什么更鲁棒}
+
+KTO 的梯度里含有形如
+\[
+\sig(z)\sig(-z)
+\]
+的因子。当 \(z\) 很大或很小时，这个乘积都会趋近于 0。这意味着：如果一个样本已经极端自信，KTO 不会从它那里学太多。具体来说，它不会强行学习“标签错了但模型已经很自信”的样本，也不会过度学习极端 outlier。
+
+从更新方向上看，KTO 是以全局 reference 为中心做两侧推拉：
+\begin{itemize}[leftmargin=2em]
+  \item desirable 样本：梯度下降等价于提高 \(\log\pith(y\mid x)\)；
+  \item undesirable 样本：梯度下降等价于降低 \(\log\pith(y\mid x)\)。
+\end{itemize}
+因此 KTO 比 DPO 更免疫整体概率偏移。它不依赖同一个 \(x\) 下必须有一对 chosen/rejected，只要有单条回答的好坏标签就可以训练。
+
+KTO 的优势在极端数据场景下尤其明显。比如好坏样本比例是 \(1:10\)，DPO 很难构造成高质量成对偏好，性能会显著下降；但 KTO 仍然可以利用这些二值反馈。再极端一些，如果每个 \(x\) 只随机保留一个 \(y\)，也就是 one-y-per-x，DPO 几乎无法工作，因为它失去了 pair；KTO 仍然能训练。
+
+\subsection{总结}
+
+这一节围绕 DPO 的三个主要缺陷展开。
+
+第一，DPO 只优化概率比差，因此 chosen 和 rejected 的概率可能一起下降，只是 rejected 降得更多。DPOP 通过给 chosen 概率加下界惩罚，要求它不要低于参考模型。
+
+第二，DPO 存在 length bias。原因包括数据本身偏好长回答，也包括 DPO 的序列级隐式奖励会随输出长度累积。SimPO 用长度归一化并移除参考模型，LD-DPO 则降低超长部分的权重。
+
+第三，DPO 可能过拟合偏好数据，尤其会不断拉大 margin。IPO 给偏好间隔设置目标值，避免无限放大。
+
+除此之外，ORPO 试图把 SFT 和偏好优化合到一个阶段里，用 odds ratio 区分 chosen 和 rejected；KTO 则进一步放宽数据要求，不再需要成对偏好，只需要 desirable/undesirable 二值标签，并且对噪声、极端样本和不均衡数据更鲁棒。
+
+这些变体可以看作同一个问题空间里的不同取舍：有的修 DPO 的概率错位，有的修长度偏置，有的修过拟合，有的简化训练阶段，有的降低数据要求。理解它们的出发点，比单纯记住公式更重要。
+
+\end{document}

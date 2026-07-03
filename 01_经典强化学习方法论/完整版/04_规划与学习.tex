@@ -1,0 +1,1548 @@
+% !TEX program = xelatex
+\documentclass[11pt]{ctexart}
+\input{preamble.tex}
+
+% 本合集额外需要的宏包/库（preamble 之外）
+\usepackage[most]{tcolorbox}
+\usetikzlibrary{decorations.pathreplacing}
+\newcommand{\Rollout}{\textsc{Rollout}}
+
+\title{\textbf{强化学习讲义：规划与学习}}
+\author{整理自 shuhuai008《强化学习·规划与学习》合集（共四讲）}
+\date{}
+
+\begin{document}
+\maketitle
+\tableofcontents
+\bigskip
+
+\begin{quote}
+\small\itshape 本讲义整理自 shuhuai008《强化学习》系列中「规划与学习」（即 Sutton \& Barto 第八章）四节视频的口语讲解，
+依次为：Dyna 架构、算力聚焦、决策时规划、蒙特卡洛树搜索（MCTS）。全篇围绕一条主线：当环境模型未知或巨大时，
+如何把\textbf{规划（planning）}与\textbf{学习（learning）}统一在同一框架（Dyna 架构）下，并把有限的\textbf{算力}
+聚焦到最值得更新的状态-动作上。文中公式、算法框与示意图均依据板书重新排版核对。
+\end{quote}
+
+\clearpage
+\section{Dyna 架构（Dyna Architecture）}
+\begin{quote}
+\small\itshape 本节开始进入一个新的章节——规划与学习。前面已经把基于价值函数的几大方法都讲过了：
+动态规划、蒙特卡洛、时序差分（再加上作为对照的暴力搜索）。本节先把规划（planning）和学习（learning）的概念
+从头到尾捋一遍：它们各自是什么、有什么特点、相同点与不同点在哪里；进而把它们统一在同一个框架（Dyna 架构）下，
+区分直接强化学习与间接强化学习，并讲清随机采样单步表格型 Q 规划、Dyna-Q 算法，以及分布模型与样本模型的区别。
+\end{quote}
+
+\subsection{开场：四大方法与本章目标}
+
+哈喽大家好。我们从这一节开始来讲述我们这个新的章节，也就是\textbf{规划与学习}。
+因为前面我们已经陆陆续续地把基于价值函数的三大方法都讲了，对吧：一个是\textbf{动态规划}，一个是\textbf{蒙特卡洛}，
+一个是\textbf{时序差分}。那么为了对照起见，我这里就再写出来一个 E，也就是 \textbf{exhaustive search（暴力搜索）}这种方法。
+也就是说，一共有\textbf{四大方法}。把它们列在一起就是：
+\[
+\text{TD（时序差分）},\quad \text{MC（蒙特卡洛）},\quad \text{DP（动态规划）},\quad \text{ES（暴力搜索）}.
+\]
+
+那么我们这一整个章节的话，主要的一个目标，就是来详细地探讨：\textbf{何为规划，何为学习}，
+规划和学习它们是如何融合在一起的，以及融合之后又能产生出来各种各样的算法以及对应的考虑。
+
+这一节呢，我们先来看一下。我们还是回归到我们这个图上面。就是说，我们在前面讲的时候说过：
+这个\textbf{环境的动态特性有可能是未知的，也有可能是已知的}，对吧。那如果是未知的话，
+我们就没有办法利用这个动态特性，也就是说，我没有办法利用 model 去找出我们那个最优策略。
+所以呢，我们不得已，只能\textbf{直接通过经验}，也就是 learning from experience，直接通过经验去学习。
+因为它对应的就是这两种方法——采样的方法，对吧：一个是 MC，一个是 TD。这样的方法实际上都是\textbf{直接通过经验}，
+直接学习出来这个最优的策略，或者说价值函数（因为价值函数有了，策略自然也就有了，对吧）。
+
+那模型如果说是已知的话，比如动态规划——模型已知的话，我们就可以用动态规划的手法去做，对吧。
+所以呢，从这个 top level（顶层）来讲的话，这个强化学习方法可以分为\textbf{两大类}：一类就是 \textbf{model-based method（基于模型的方法）}，
+另一类就是 \textbf{model-free method（无模型的方法）}。我先写出来：
+\[
+\text{model-based method}\ \longrightarrow\ \text{planning（规划）},\qquad
+\text{model-free method}\ \longrightarrow\ \text{learning（学习）}.
+\]
+其中这个 model-based method，它主要采用的、主要依赖的就是\textbf{规划（planning）}；
+而我的 model-free method，当然主要依赖的就是\textbf{学习（learning）}。
+
+在严格意义上来讲，实际上当我们在说强化学习——如果从\textbf{学习}的角度来看的话——实际上呢，
+这个 planning 不应该被称作严格意义上的“学习”，它应该被称作一个\textbf{间接的强化学习方法}。
+那像这种 model-free method，也就是依赖于 learning 的，这个其实就是\textbf{直接的强化学习方法}。
+
+那我们下面的目标就是：要系统地，首先介绍一下，到底这个 planning（规划）它是什么、它有什么特点，对吧；
+然后看一下 learning（学习）它是什么、它有什么自己的特点；然后做一下对比，看看它们俩之间有什么\textbf{差异}，
+各自有什么优缺点；然后呢，我们再观察一下它们之间有没有\textbf{相同点}。如果有相同点的话，
+那我们是不是就可以提出来一个更大的框架？然后在这个框架下，我们其实可以\textbf{不用区分}它到底是 planning 还是 learning，
+也就是说这个边界不是那么清晰、非此即彼。如果有这么一个框架的话，那我们其实就可以随时用 planning、随时用 learning，
+也就是说，可以把 planning 的优点和 learning 的优点结合在一起，形成一种新的算法。一旦我们有这样一个\textbf{统一视角下的框架}，
+那我们就可以由此衍生出来一大堆新的算法以及相应的各种各样的考虑。这就是我们这一章的总体内容。
+
+\subsection{四种方法的三大相同之处}
+
+那我们这一小节呢，从概念上来讲，我们先来看一下比较简单的地方：先来讲 planning 和 learning 有什么\textbf{相同之处}。
+也就是说，这四类我们已有的方法（TD、MC、DP、ES），它们四个有什么相同之处、或者说相似之处。
+其实我们前面都讲过，这里只是做一个回顾。
+
+\paragraph{相同之处 I：以价值函数为核心。}
+首先第一个相似之处：它们四个一定都是\textbf{遵循价值函数}的。就是说，一切都是围绕\textbf{状态价值函数}或\textbf{状态-动作价值函数}，
+对吧。所以它们第一个一大特点，就是都\textbf{以价值函数为基础}，或是改进、或是评估，总是以价值函数为目标。
+价值函数有了，那策略也就有了。这里面我们其实要提出一点：它\textbf{并不是直接针对策略 $\pi$} 去进行一系列构建的，
+而是通过价值函数这个中间量来做。
+
+\paragraph{相同之处 II：回溯的思想。}
+第二个点：它在对价值函数做\textbf{更新}的时候——无论是价值函数的评估，还是对价值函数的改进——
+这个时候做更新，都采用了\textbf{回溯（backup）的思想}。
+
+为什么要回溯？其实前面我们介绍过，这是由价值函数的定义所决定的。因为价值函数，比如说给定一个 $\pi$，
+我们想知道 $t$ 时刻所处的那个状态它的 $V_\pi$ 到底是多少，我们对它进行定义。我们实际上首先是一个\textbf{期望}，
+是关于谁的期望呢？是关于 $G_t$ 的期望。我们把式子写出来：
+\begin{align}
+V_\pi(S_t)
+&= \E_\pi\!\left[\,G_t \mid S_t\,\right] \\
+&= \E_\pi\!\left[\,R_{t+1}+\gamma R_{t+2}+\gamma^2 R_{t+3}+\cdots \mid S_t\,\right].
+\end{align}
+而 $G_t$ 它的定义又\textbf{不仅仅}指的是 $R_{t+1}$，而是指的是从 $R_{t+1}$ 开始以后所有的收益，即 $R_{t+1},R_{t+2},\dots$
+如果它是无限长（continuing）的话，就一直走下去；如果是有限长（episodic）的话，比如到 $R_T$，
+那就是说 $R_{t+1}$ 一直到 $R_T$ 全部都要算出来。
+
+比如说我要老老实实地算，比方说用采样的手法，我用 MC 这种方法——这种方法是采样。这有点像郭靖，对吧，
+严格按照师傅洪七公的教导，走一步算一步，一直走，走到这个\textbf{终结台（终止状态）}。这样的话，
+它走到 $S_T$ 之后，然后 $R_T$ 才会有；$R$ 们有了之后，然后再回过头来去更新这个 $V(S_t)$。
+也就是说，你不可能做到在 $S_t$ 时刻就对 $V(S_t)$ 进行更新——你必须先走出去、把后面的收益拿到手，
+再回过头来更新前面那个状态。所以我们把这种行为称作\textbf{回溯}，对吧。
+
+其他的手法呢，它们虽然没有像 MC 那样一直走到 $S_T$，但是它们至少也走了一步。
+比如 SARSA，它身上走了一步，对吧：你看它走了一步，走到这，然后又走一步——就是 $\pi$ 走了一步，
+但 action 还没有动，这个动作要等到下一轮的时候才去做一个 $A_{t+1}$。所以呢，你走了一步也是走了。
+你或者是在到达终点的时刻回过头去更新 $V(S_t)$，或者是在 $t+1$ 时刻回过头去更新它——这个就是\textbf{回溯}。
+你用任何方法都是回溯，这个跑不出去。
+
+比如说 DP，对吧。DP 实际上是为了求\textbf{期望}的，它实际上跟 MC 是一个路子。比如说那个概率分布——
+我就不写那么详细了——比如 $\pi$，然后这个 $p$ 转移，然后这个是 $r$ 加上 $\gamma V_\pi$。注意这里不是 $V_\pi$，
+而是 $V_k$，即第 $k$ 次迭代：
+\[
+V_{k+1}(S_t)=\sum_{a}\pi(a\mid S_t)\sum_{S_{t+1},r}p(S_{t+1},r\mid S_t,a)\bigl(r+\gamma V_k(S_{t+1})\bigr).
+\]
+你看，它在对 $V(S_t)$ 这个时刻的 $V$ 去更新的时候，实际上它\textbf{也走了一步}——走了一步，它才会有一个 $r$ 出来；
+然后呢，它就\textbf{不往下走了}。你看它就不往下走了。把回溯图画出来的话，就能看出来：它走到 $S_{t+1}$，
+然后其实不往下走，那它就只能采用一个自己的技巧——这里其实就是\textbf{自举（bootstrapping）}。
+
+所以你能看出来，自举实际上是一个很低调（low level）的技巧，它避免了像\textbf{暴力搜索}那样硬着头皮从头到尾走。
+就假如说你不用自举，那 DP 和 ES 之间唯一的区别，就是 DP 采用了自举这种手法，而 E（暴力搜索）的话，
+就是硬着头皮从头到尾走。你可以认为 DP 在深度上只做了一步——但是它在\textbf{广度}上面（广度边界上面）还是走了的。
+广度边界上它肯定还是走了的，广度遍历和深度遍历\textbf{全部都有}的是暴力搜索；而 DP 只有广度遍历，
+深度上它只走了一步，并没有做到绝对意义上的深度遍历。
+
+所以这四种方法\textbf{全部都是采用回溯的思想}，对吧。而且这里面其实要注意：\textbf{回溯和自举根本不是一个 level 上的意义}，
+对吧——回溯是一个普遍的、由价值函数定义所决定的思想，而自举只是一个具体的、低层的技巧。
+
+\paragraph{相同之处 III：以 GPI 为框架。}
+第三个，其实大家都知道：这几种方法都可以采用 \textbf{GPI（广义策略迭代）}这种形式为框架。
+就是说，评估也未必要做到“一所有的、绝对意义上的评估”，对吧；这时候我们忽略了像\textbf{试探性出发（exploring starts, ES）}这样的东西，
+那只是为了我们形容方便而已，一般情况下不会真的用到 ES。
+
+这个呢，实际上就是这些方法之间的\textbf{三大相同之处}：（I）以价值函数为目标，（II）回溯的思想，（III）以 GPI 为框架。
+正因为它们有这三大相同之处，所以我们才有底气、有可能性，去寻找一个能把它们都装进去的统一框架——
+如果它们彼此之间一点共性都没有，那是没法统一的。所以这一段回顾不是白做的，它正是后面构建框架的一个铺垫。
+
+另外，我这里顺便也把板书上那个贯穿全程的例子写一下，方便大家对照理解。我们以前用过一个\textbf{篮球}的例子，
+它的状态集合 $\S$ 和动作集合 $\A$ 大概是这样的：
+\[
+\S=\{\text{跳球态},\ \text{篮板态},\ \text{持球进攻态},\ \text{无球进攻态},\ \text{防守态}\},
+\]
+\[
+\A=\{\text{抢断},\ \text{运球},\ \text{投球},\ \text{扣篮},\ \text{传球},\ \text{盖帽}\}.
+\]
+那么一条 experience（经验/轨迹）大概长这个样子：$S_t,A_t,R_{t+1},S_{t+1},A_{t+1},\dots,R_T,S_T$，
+比如说 $s_3,a_3,2,s_5,a_6,\dots,3,s_6$ 这样一串。不同的方法用到这条轨迹的\textbf{长短}是不一样的：
+MC 要把整条 $s_3,a_3,2,s_5,a_6,\dots,3,s_6$ 都走完；SARSA 只需要 $s_3,a_3,s_5$ 这一小段（它走到下一状态、再带一个下一动作）；
+Q-learning 只需要 $s_3,a_3,s_5$（不需要下一动作，直接对下一状态取 $\max$）；期望 SARSA 则是 $s_3,a_3,2,s_5$，
+对下一状态的所有动作按策略求期望。这正好印证了前面说的：它们都是\textbf{回溯}，只是回溯走多远（深度）不一样而已。
+
+\subsection{什么是规划（planning）}
+
+OK，如果是这样的话，我们其实是不是就可以构建出来一个框架，然后把这些东西都放进去呢？
+我们来看。我们先来看这个\textbf{规划}，它具体是什么样的特点。
+
+因为\textbf{学习}的话，我们已经讲过很多关于学习的方法了，比如说这一堆——Q-learning、SARSA、期望 SARSA、MC——
+都可以归属为学习。因为它没有采用规划的手法，它\textbf{所有的 experience（经验，也就是采样）都是在真实的环境里面}生成的，
+也就是说，它跟 environment 之间有一个\textbf{真实的交互}，对吧。
+
+那我们来看一下规划有什么特点。规划其实我们只讲了一个动态规划，并没有更深入地去探讨究竟什么是规划。
+首先，\textbf{动态规划只是规划方法当中的其中一种}而已。那我们现在就来看一下什么是规划。
+
+首先，规划肯定是和 \textbf{model（模型）}密切相关的。所以一般意义上来讲，我们把这个从 model 到最终
+你找出来的那个最优策略，这整个过程就称作\textbf{规划（planning）}。我把它画出来：从 model（动态特性，我用 $p$ 来表达）
+出发，经过 planning，到达 policy（策略，我用 $\pi_*$ 来代替）：
+\[
+\boxed{\text{model }(p)}\ \xrightarrow{\ \text{planning}\ }\ \boxed{\text{policy }(\pi_*)}.
+\]
+我们把从 model 到 policy 的这整个过程，就称作规划。
+
+那更进一步，规划到底是什么？你怎么去总结它？那很简单。我们观察一下：\textbf{DP 和 ES 理论上来讲都算是规划}，
+对吧。因为它们都\textbf{没有真实的交互}——比如说我拿着篮球去操场上真正打球，它不是这样的，它\textbf{都是在脑子当中去计算}。
+也就是说，这两种实际上都是 \textbf{CPU 密集型}的操作。说白了，就是我们算法当中你要做遍历。
+\begin{itemize}[leftmargin=2em]
+  \item 暴力搜索（ES）：做\textbf{全遍历}，即广度加深度遍历。
+  \item 动态规划（DP）：做\textbf{单层遍历}——它只做了一个广度遍历，在深度上它并没有往下走，它只走了一步。
+\end{itemize}
+所以我们可以简单地说，planning 它有什么特点：首先它就是做\textbf{搜索、做遍历}，
+你用“搜索”或者“遍历”都可以形容它。
+
+那更进一步，它遍历什么呢？它实际上要遍历出来\textbf{各种可能性}。你看这种树状结构，就是各种可能性的广度遍历。
+其实就是说：对于 $S_t$，它对应哪些 action 你都要去试，对吧——做这个 action，看一下我到底能得到多少（那个 reward），
+以及后续状态能得到多少 reward；再换一个 action、再换一个状态，然后最终把它的那个\textbf{期望值}给求出来。
+
+所以呢，它实际上一个目标——它搜索的目标——我们这里可以认为，它就是产生了一些 experience（经验），
+只不过这些 experience 是\textbf{在大脑当中产生的}。所以我们一般意义上把它称作\textbf{模拟经验（simulated experience）}。
+模拟经验，其实就是那种产生出来的各种可能性。
+
+我们可以这样来解释：这个过程我们说一般是通过 \textbf{search and control（搜索并控制）}，对吧——
+通过搜索并控制搜索，不是瞎搜的，你是有一定的控制、有一定策略的。我们通过测试，然后产生这各种可能性的训练，
+有了之后，你就想办法把它给加起来——加起来就可以了，就是\textbf{期望}嘛，对吧。从而去做更新。
+我们把这个行为叫做 \textbf{update（更新）}，因为它是迭代的，所以它其实就是更新的意思，就是不停地去循环这个过程。
+说得絮叨一点，这就是 \textbf{planning update（规划更新）}。这条线实际上是对 planning 的一个解释。
+
+\begin{center}
+\begin{tikzpicture}[node distance=2.6cm,>=Stealth,font=\small]
+  \node[draw,ellipse,minimum width=2cm] (m) {model $p$};
+  \node[draw,ellipse,minimum width=2cm,right=3cm of m] (pol) {policy $\pi_*$};
+  \node[above=1.4cm of $(m)!0.5!(pol)$] (sim) {simulated experience（模拟经验）};
+  \draw[->] (m) -- node[below]{planning} (pol);
+  \draw[->] (m.north) to[bend left=20] node[left,pos=0.6]{search} (sim.west);
+  \draw[->] (sim.east) to[bend left=20] node[right,pos=0.4]{update} (pol.north);
+\end{tikzpicture}
+\end{center}
+
+\subsection{模型从哪来：从真实经验中学习模型}
+
+紧接着就有一个问题了：动态规划上来就假定 model 是给定的。那么问题来了——这个\textbf{天上会直接告诉你 model 长什么样子吗}？
+显然是不可能的。也就是说，这个 model 也是\textbf{需要我们求出来}的。在真实世界里面，如果你想用 planning（规划）这种方法，
+你就必然得想办法先把这个模型给求出来。
+
+那这个模型怎么求呢？一般意义上来讲，理想状况下，我们就只能是通过 experience（经验）来求。
+不过这个时候的 experience 是\textbf{真实世界的 experience（real experience）}。也就是说，我们假定我们\textbf{先有样本}——
+先有一堆样本，然后我们就从这一堆样本当中去\textbf{学习 model}。也就是说，model 是\textbf{学习而得来}的。
+
+那我把这个图画到这边。我们假定它是从 real experience（真实经验）过来的：model 是从 real experience 学习而得来的，
+\[
+\text{real experience}\ \xrightarrow{\ \text{learning}\ }\ \text{model}.
+\]
+这就是 \textbf{learning（model learning）}的意思——learning a model from real experience。
+
+那问题就来了：这个 real experience，肯定是 agent 和 environment——我们这两大主体——之间交互而得来的。
+一个是 agent，另外一个是 environment。我们实际上可以把这两个主体也画出来：我们假定下面是我们的\textbf{环境（environment）}，
+上面这个是我们的 \textbf{agent}。也就是说，这个 real experience 是怎么来的呢？它肯定是 agent 和环境两者之间进行\textbf{交互}
+而得来的一堆 real experience。拿到 real experience 之后，我们先去 learning from real experience，把 model 给求出来；
+model 求出来之后，然后我们就可以进行规划了。这就是规划的过程。规划完了之后，就产生最优的那个策略 policy，对吧。
+
+\subsection{另一条线：直接强化学习与间接强化学习}
+
+那这个时候呢，我们继续来看。实际上这里面有一个问题：假如说我已经产生了——也就是采样了——
+采样其实也就是 real experience。假定我已经采样、采出了这堆 real experience 的话，那我\textbf{直接用它}也可以处理这个问题了，对吧。
+
+也就是说，它实际上这边\textbf{还有另外一条线}：就是说，我从这个 real experience 里面，是\textbf{可以直接做 update}的，
+去更新、产生那个最后的策略。当然，这个 update 我这个图里是用\textbf{黑色}标明的，意思是它是大家共用的，这也叫 update。
+
+所以一个完整的图实际上是这个样子。也就是说，对于动态规划，我们讲动态规划的时候其实只讲了半截儿，
+因为我们是先\textbf{假定这个 model 是已知的}。但实际上 model 有可能根本就不知道。可是这个时候我又想用动态规划、
+或者说规划这种方法，那我就必然得\textbf{先生成一堆样本，然后再去学习这个 model，然后再绕过 model 去进行 planning，
+最后产生这个 policy}。
+
+我们把\textbf{蓝色}这一部分（real experience $\to$ learning model $\to$ planning $\to$ policy），
+一般意义上称作\textbf{间接强化学习（indirect RL）}；然后把这一条——就是有一堆 real experience，
+我直接去做更新，求出来那个最优的价值函数（或者说那个策略 $\pi_*$）——我们把这条\textbf{绿色}的叫做
+\textbf{直接强化学习（direct RL）}，就是 direct RL。
+（间接 RL 严格来写应该写成 indirect，绿色那条则是 direct，纸上写不下我就不全写了。）
+
+\begin{center}
+\begin{tikzpicture}[node distance=2.4cm,>=Stealth,font=\small]
+  \node[draw,ellipse,minimum width=1.8cm] (m) {model $p$};
+  \node[draw,ellipse,minimum width=1.8cm,right=3cm of m] (pol) {policy $\pi_*$};
+  \node[above=1.2cm of $(m)!0.5!(pol)$] (sim) {simulated experience};
+  \node[draw,cloud,cloud puffs=12,aspect=2.4,below=2.0cm of $(m)!0.5!(pol)$,minimum width=3.6cm] (env) {real experience（环境交互）};
+  \draw[->] (m) -- node[below]{planning} (pol);
+  \draw[->,blue] (m.north) to[bend left=18] node[left,pos=0.6]{search} (sim.west);
+  \draw[->,blue] (sim.east) to[bend left=18] node[right,pos=0.4]{update} (pol.north);
+  \draw[->,blue] (env.west) to[bend right=25] node[left]{learning model} (m.south);
+  \draw[->,green!55!black] (env.east) to[bend left=25] node[right]{direct RL（update）} (pol.south);
+\end{tikzpicture}
+\end{center}
+
+所以这里面实际上就引入了一个概念，就是 \textbf{simulated experience（模拟经验）}。反正都是从 experience 来的。
+如果我们把蓝色和绿色这两部分系统地来看的话，实际上最后去更新的那一刻，\textbf{都是通过 experience}——
+你可以认为它都是通过 experience 来的，至于你的 experience 是\textbf{真是假}的问题，那是另一回事；
+但总而言之都是 experience，对吧。
+
+我们这一节，大概就是把这个概念给大家捋一遍。然后呢，关于这个 model（模型）和规划部分，
+其实也有一个很简单的随机采样的 Q 规划算法——那个比较简单，大家可以看一下书，我们就不做过多介绍了。
+不过我们后面还是会把它写出来看一看。
+
+\subsection{分布模型与样本模型}
+
+好，这里面还有一点，关于这个 planning 的时候我们所关注的这个 model。
+
+我们理想状况下，希望从 real experience 里面能够 learning 到一个\textbf{概率分布}，也就是这个动态特性 $p$，对吧。
+但是在某些情况下，或者说在相当大的一种情况下，我们实际上是很难去得到这个\textbf{概率分布 $p$} 的。
+
+也就是说：
+\begin{itemize}[leftmargin=2em]
+  \item 如果是\textbf{理想情况}，我们把这个模型叫做\textbf{概率分布模型}（简称\textbf{分布模型，distribution model}），就是这个 $p(s',r\mid s,a)$。
+  \item 那\textbf{不理想情况}下是什么呢？就是说我们没有办法去得到这个概率分布，那我们\textbf{退而求其次}：
+  我们只把这个 model 看作是一个\textbf{确定性的行为}。
+\end{itemize}
+
+什么意思呢？首先，这个状态转移——也就是这个\textbf{动态特性本身}——就是：你给定一个 $s$、给定一个 $a$，
+那它出来一个 $s'$、出来一个 $r$。我们以前介绍过，无论是 $s'$（下一个状态）还是这个 $r$（reward），
+它实际上都是\textbf{具备随机性}的。但是呢，我们为了简化起见，就把它当成一个\textbf{函数}来对待，
+或者说当成一个 \textbf{map（映射）}来对待：
+\[
+\text{model}:\quad (s,a)\ \longmapsto\ (s',r).
+\]
+什么意思呢？也就是说，我把它那个随机给它\textbf{抹掉}：我通过 real experience 观察到是啥，那它就是啥。
+
+比方说，我当前处在这个“持球进攻”的状态 $s_3$，然后这个时候我投球了——动作 $a$；然后我观察到，
+投球之后这个结果，假如说他进球了、得分了，那个 reward 比如说它是 $2$；那我们这个时候就把 $(s_3,a)$ 映射到 reward $=2$，
+然后 $s'$ 的话，它就变成这个 $s_5$（防守态），对吧。然后我们就把这个当做模型——也就是\textbf{用样本本身来描述这个 model}，
+而\textbf{不用一个概率分布}去描述，因为没有办法了嘛。
+
+所以呢，有时候我们在具体操作过程当中，没有办法去得到这个分布模型；或者甚至有一些非常简单的例子，
+比如说书上那个\textbf{迷宫问题}。对于迷宫问题，其实它就是用样本来描述的，或者说它根本不需要转移概率——
+它那个转移其实是\textbf{不具备随机性}的：比如说你当前处在某个状态，那你给定一个 action（比如往上算一个 action），
+那它的下一个状态一定是那个格子，它不可能是别的格子。所以说，这种确定性也有它一定的实际意义。
+
+所以，有时候我们把这种模型就叫做\textbf{样本模型（sample model）}——你翻译成“采样模型”或者“样本模型”都可以。
+就是说：\textbf{凡事都是需要做出妥协的}，对吧。
+
+这样的话，我们就把整个的直接强化学习和间接强化学习方法都大概介绍了一下，它们\textbf{统一在这样一个框架}下。
+其实从这里我们可以看出来：它们俩虽然都可以看作有相同点——\textbf{最大的相同点其实就是 learning from experience}；
+而它们的\textbf{不同点}是：一个用的是 real experience（从 real experience 里面学习出来模型，
+然后再在 update 的时候用\textbf{模拟出来的经验}），另一个（直接强化学习）则\textbf{直接用真实的 experience} 去做更新。
+这就是它们俩在 update 这一步上的\textbf{最大区别}：planning 用的是模拟经验，direct RL 用的是真实经验。
+
+\subsection{回到回溯图：广度/深度、采样/期望两个维度}
+
+我们可以再看一下这个图（左边那一大块四个回溯图）。这个图其实就是说：对于这四大类方法，
+\textbf{左边}我们可以认为它实际上是用 learning（直接的、采样的方法）；而\textbf{右边}实际上我们可以看作是 planning，
+只不过它是“半截”的——什么半截？就是说我们讲的时候是\textbf{假定 model 已经已知了}，
+然后这部分我们认为它是 planning。所以这右半边代表的是\textbf{借助环境模型去算}。
+
+那么从\textbf{水平方向}来看：水平方向其实代表的是\textbf{广度}。
+\begin{itemize}[leftmargin=2em]
+  \item 左边的（如 MC/SARSA 这类真实采样）：它只走一个，是\textbf{真实采样}——它从广度上来说是\textbf{不管}的，
+  它采用采样的方法，所以你可以认为它是“\textbf{采样不广}”。就是它采样了，所以它就不需要广度遍历了。
+  我们把它的更新方式叫做\textbf{采样更新（sample update）}。
+  \item 右边的（如 DP）：它的更新方式实际上叫做\textbf{期望更新（expected update）}，也就是说在这儿求的实际上是\textbf{期望}——
+  两个（广度上的可能性）都走了、遍历了，它去求期望。
+\end{itemize}
+所以从这个意义上讲：左边是采样更新，右边是期望更新——这么一个类比。
+
+实际上还有\textbf{另外一个维度}，就是\textbf{上边跟下边之比}，也就是\textbf{深度}：越往下，它这个深度是越深的。
+\begin{itemize}[leftmargin=2em]
+  \item 上面这两个（DP、那个单步采样）其实都是\textbf{只走一步}：它俩的区别只是一个是\textbf{真采样（real experience）}，
+  一个是\textbf{模拟经验（simulated experience）}——一个是真，一个是假，但都只走一步、不往深处走。
+  \item 下面这两个其实都是\textbf{深度}的：你看 MC 也是深度的（它要一直走到终止状态）。所以这里应该标成\textbf{深度}。
+\end{itemize}
+而正因为上面这两个都采用了\textbf{自举（bootstrapping）}的技巧——自举从这里又可以看出来，
+它实际上是一种\textbf{技巧}而已，是一个 low level 的概念——它采用了自举，它就\textbf{没有必要}去做深度遍历了。
+就比如 MC 它不需要自举（它一直走到底），而 DP / 单步 TD 这种它只走这一步、不往下走，靠自举来估计后面。
+
+\subsection{采样方法 vs 规划方法的代价}
+
+那我们看一下：这两个（真采样 与 规划）真正的\textbf{代价}主要在什么地方。
+
+\textbf{真正的采样方法}的好处当然是：它\textbf{不需要遍历}了——你采样的话，采出来是什么就是什么，就一条路往前走，
+它不需要广度遍历了。但是问题是什么呢？它的\textbf{代价}是：它需要在\textbf{真实环境上去真实地采样}。
+也就是说，它什么都是来真的。我们在真实情况下，其实很难拿到那么多的真实样本——在真实环境去搞那么多经验，
+实际上是要付出代价的。它更倾向于\textbf{需要更多的样本}。
+
+两个其实如果从这件事上来看的话：两个都需要 real experience，对吧。
+\begin{itemize}[leftmargin=2em]
+  \item 右边绿色这部分（direct RL）：你可以认为它对 experience 的\textbf{需求量更高}，因为它直接拿真实经验来做。
+  \item 蓝色这部分（间接 RL / planning）：它虽然也需要 real experience，但那是\textbf{为了把 model 搞出来}；
+  一旦 model 搞出来之后，这个 simulated experience 它就可以\textbf{自己在大脑当中去计算}了。
+\end{itemize}
+所以，采样它的特点和优缺点都比较明显。
+
+那 planning（规划）它的特点其实就很好理解：它\textbf{不需要真实地去采样}了；但是它的缺点是：它需要\textbf{做遍历}——
+像这种实际上就是广度遍历，也就是说它是\textbf{资源密集型}的，它主要的操作实际上是花在\textbf{计算}上面，
+所以它是\textbf{资源密集型}的。
+
+所以呢，双方各自有各自的优缺点。这个直接的 RL，从“经验学习”的角度来讲，它更像是\textbf{试错学习（trial-and-error）}；
+而旁边这个东西——先搞一个 model，我用一个 model 去指挥我去更新一个策略——它实际上更像是\textbf{从原理入手}：
+它先搞出原理，然后再去解释。所以这实际上是\textbf{两种思维}。但如果从统一的这个角度来讲，它们又可以\textbf{融合在一起}。
+所以我们下面就会去从统一的角度，去看这两种方法（一个是 planning，一个是 learning）是如何\textbf{统一在一起}、
+去搞出来一个确确实实的算法的。
+
+\subsection{随机采样单步表格型 Q 规划}
+
+好，我们来看一下这个具体的实现。也就是说，我们刚刚把 8.1 和 8.2 实际上揉在一起已经讲完了（概念部分）。
+那 8.1 的话有一个非常简单的算法，它只有\textbf{三步}——你看只有三步，但是它的名字很长，叫
+\textbf{随机采样单步表格型 Q 规划（Random-sample one-step tabular Q-planning）}。
+
+\begin{tcolorbox}[colback=gray!4,colframe=gray!55!black,title=\textbf{随机采样单步表格型 Q 规划（Random-sample one-step tabular Q-planning）},fonttitle=\bfseries]
+循环（Loop forever）：
+\begin{enumerate}[label=\arabic*.,leftmargin=2.2em,itemsep=3pt]
+  \item 随机选取一个状态 $S\in\S$，以及一个动作 $A\in\A(S)$（at random）；
+  \item 把 $(S,A)$ 发送给\textbf{样本模型（sample model）}，得到一个采样收益 $R$ 和一个采样后继状态 $S'$；
+  \item 对 $(S,A,R,S')$ 应用单步表格型 Q-learning 更新：
+  \[
+  Q(S,A)\ \leftarrow\ Q(S,A)+\alpha\Bigl[\,R+\gamma\max_{a}Q(S',a)-Q(S,A)\,\Bigr].
+  \]
+\end{enumerate}
+\end{tcolorbox}
+
+我们先来看一看这三步都在做什么事情，看起来非常简单。
+\begin{itemize}[leftmargin=2em]
+  \item \textbf{第一步}：它从这个集合当中随机抽取出来一个 $S$，然后 action 也是随机抽出来。
+  也就是说，这个状态如果它对应很多 action 的话，它随机选一个。第一步其实就是\textbf{随机 pick 一个 $S$、一个 $A$}。
+  \item \textbf{第二步}：它直接把 $(S,A)$ 发送给一个\textbf{样本模型（sample model）}。发送给样本模型的话，
+  那它自然就会返回一个 reward $R$ 和一个新的状态 $S'$。
+  \item \textbf{第三步}：就是更新。这时候它已经指明了，它就是和 \textbf{Q-learning 一模一样}的一个更新方式——
+  就是单步 Q-learning 更新，里面是 $\max$，这个和 Q-learning 一模一样，我们就不说了。
+\end{itemize}
+
+那它名字叫 \textbf{Q-planning}，也就是说它实际上是把 \textbf{Q-learning 和 planning 结合}在一起了。
+那这个 planning 是体现在什么地方呢？\textbf{planning 体现在第二步}。也就是说，它这个时候是\textbf{假定}样本模型\textbf{已经给定了}：
+它上去就假定 sample model 已经存在了——你给它一个 $S$、给它一个 $A$，它必然会给你返回一个 $S'$、一个 $R$。
+所以你可以认为第二步就体现了 planning。我们刚刚讲的时候不就已经说明了嘛：\textbf{model 直接到策略，这个过程就称作 planning}。
+
+也就是说第二步，它其实并没有去“构建”模型，它只是\textbf{把 $(S,A)$ 发送到这个 sample model}，
+然后自然会返回一个 $R$ 和 $S'$。也就是说，它并没有在真实环境上去采样——它是\textbf{拿一个现成的东西}，
+类似于一个现成的 hash table（哈希表），直接内存里放着；然后这个哈希表的值都已经构建好了，
+你直接把 $(S,A)$ 传进去，它直接给你返回一个值。所以这第二步，我们说它体现了 planning。
+
+所以这里面有一个\textbf{坑}：就是说，刚才解释过了，这个 sample model 它是\textbf{直接拿来用}的，
+它并\textbf{没有去构建}。这一点如果你不注意的话，可能会看得比较迷惑。第一步其实没啥，第一步就是随机挑选 $(S,A)$。
+这个我们就不做过多解释了，相对来说比较简单。
+
+\subsection{Dyna 架构与 Dyna-Q 算法}
+
+我们下面看第二个。实际上我们刚才已经把那个图从前到后介绍过了，我画的图基本上就跟书上这图差不多、类似的。
+然后这个图实际上就是一个\textbf{架构}，它有个名字，就叫 \textbf{Dyna architecture（Dyna 架构）}。
+
+然后下面呢，就是关于这个架构，它搞出来一个具体的算法，名字叫 \textbf{Dyna-Q} 的算法。
+你看下面这个算法的实现就是比较完整的一个状态。我们可以看一下。
+
+\begin{tcolorbox}[colback=gray!4,colframe=gray!55!black,title=\textbf{表格型 Dyna-Q（Tabular Dyna-Q）},fonttitle=\bfseries]
+\textbf{初始化}：对所有 $s\in\S$、$a\in\A(s)$，初始化 $Q(s,a)$ 和 $Model(s,a)$。\\[2pt]
+循环（Loop forever）：
+\begin{enumerate}[label=(\alph*),leftmargin=2.4em,itemsep=3pt]
+  \item $S\leftarrow$ 当前（非终止）状态；
+  \item $A\leftarrow \varepsilon\text{-greedy}(S,Q)$；
+  \item 执行动作 $A$；观察到收益 $R$ 和后继状态 $S'$；
+  \item $Q(S,A)\leftarrow Q(S,A)+\alpha\bigl[R+\gamma\max_{a}Q(S',a)-Q(S,A)\bigr]$；\hfill \textcolor{green!55!black}{（直接 RL：真实经验更新 Q）}
+  \item $Model(S,A)\leftarrow R,S'$；\hfill（假定确定性环境；学习/构建模型）
+  \item 循环重复 $n$ 次（Loop repeat $n$ times）：\hfill \textcolor{blue}{（planning：模拟经验更新 Q）}
+  \begin{itemize}[leftmargin=1.4em,itemsep=2pt]
+    \item $S\leftarrow$ 随机选取一个\textbf{先前观察过}的状态；
+    \item $A\leftarrow$ 在 $S$ 处\textbf{先前采取过}的随机动作；
+    \item $R,S'\leftarrow Model(S,A)$；
+    \item $Q(S,A)\leftarrow Q(S,A)+\alpha\bigl[R+\gamma\max_{a}Q(S',a)-Q(S,A)\bigr]$。\hfill\textcolor{blue}{（同样是 Q-learning 更新）}
+  \end{itemize}
+\end{enumerate}
+\end{tcolorbox}
+
+我们从这个 loop 里面开始来看。我们可以看到从 (a) 一直到 (e)，对吧——尤其是 (e) 这一步，你可以看出来，
+它是\textbf{为了构建这个 model}。而且这个 model 它假定是一个\textbf{确定性的环境}：像迷宫环境，它就是一个确定性的环境，
+你给一个 $S$、给一个 $A$，必然会迁移到下一个状态，而且那个下一状态是一个\textbf{确定}的状态，不会变成其他的状态，
+就只有一种选择、一种可能性。它这其实就比较简单。
+
+也就是说，这个 Dyna-Q 实际上是一种\textbf{最简化的版本}：它这个 model 实际上仍然肯定是一个\textbf{样本模型}。
+
+然后 (a) 到 (e) 这一部分，它就把模型给\textbf{构建好}了：(a) 取当前状态，(b) 用 $\varepsilon$-贪心策略选一个动作 $A$，
+(c) 在真实环境里执行 $A$、观察到 $R$ 和 $S'$，(d) 用 Q-learning 做\textbf{一次真实经验的更新}（这就是\textbf{直接 RL}），
+(e) 把 $(S,A)\mapsto(R,S')$ 记录到 $Model$ 里（这就是\textbf{模型学习}）。
+
+\textbf{(f) 部分}里，它就搞了 \textbf{$n$ 次循环}，对吧。那在具体到某一个循环里面的话，它在做什么呢？在做\textbf{规划（planning）}。
+规划呢，自然就是\textbf{借助刚刚构建好的这个样本模型}、依据样本模型，然后去做规划。它具体做规划的话，
+就是随机找一个 $S$、随机找一个 $A$，并且\textbf{确保}——你看都是\textbf{先前 observed（观察过）}的状态、
+先前在该状态采取过的动作。它的目的其实只有一个：就是说，你只有这个前面观察过的，
+你这个在 (e) 步的时候，这个 $Model(S,A)$ 它才会记录下来；它才会被这个 $Model(S,A)$（你可以认为它是个哈希表）给记录下来。
+然后你这个时候去规划的时候，才能从当中取出来一个 $R$ 和一个新的状态 $S'$。
+
+如果你这个时候在随机选的时候——就这两步——如果你去选一个\textbf{从未曾出现过}的 $(S,A)$，
+那这个时候这个 model 里面实际上是\textbf{取不出来任何东西}的，那也就没有什么意义，你就会\textbf{空跑一次循环}，
+没有什么太大价值。所以它实际上就是借助这个样本模型本身，然后去进行它的规划。那最后一步仍然还是老路子：
+用一个 \textbf{Q-learning} 来做更新。这个 Q-learning 更新当然就是\textbf{采样更新}。
+
+所以呢，它其实这个就是一个\textbf{融合}之后的——就是把 learning 和规划结合在一起，而搞出来一个比较完整的算法，
+叫 \textbf{Dyna-Q}。然后前面的这些步骤（(a)$\sim$(e)），主要是\textbf{构建 model（学习 model）}——
+严格来讲就是 \textbf{model learning}。
+
+这里再多说一句这个 $Model(s,a)$ 的含义：在算法框里，$Model(s,a)$ 记录的就是状态-动作对 $(s,a)$ 所对应的
+\textbf{预测的下一状态和收益}。所以你看，直接强化学习（direct RL）、模型学习（model-learning）、以及规划（planning），
+在这个算法里分别由 (d)、(e)、(f) 三步来实现。如果把 (e) 和 (f) 这两步去掉，剩下的算法就退化成了单步表格型 Q-learning——
+这一点我们待会儿马上就会用到。换句话说，Dyna-Q 就是在普通 Q-learning 的骨架上，额外插进去“学一个模型”和“用模型多规划 $n$ 次”
+这两件事而已，思路上是非常自然、非常清爽的。
+
+这个例子（书上的迷宫例子）我们就不细讲了，大家可以看一看。尤其是这边有一个\textbf{零次的 planning steps}：
+零次 planning steps 其实就是一个\textbf{纯的 learning 问题}。也就是说，在极端情况下，如果 $n=0$ 的话，
+那这个 Dyna-Q 其实就会\textbf{退化}——整个 Dyna-Q 就会退化成 \textbf{Q-learning}。你仔细看一看就知道了：
+它就变成了从 (a) 到 (e)，而且 (e) 做这一步也没有什么意义了；它就是有一个 $A$、有一个 $S$，
+然后用 $\varepsilon$-贪心策略搞出来一个 $A$，然后走一步，然后再更新——更新的时候用的就是 Q-learning 的更新。
+所以整个这个过程其实就跟 Q-learning 几乎是一模一样的。
+
+\subsection{小结}
+
+OK，这样的话，我们前两节就结束了。前两节我们主要还是从整体上介绍了一下\textbf{规划和学习}：
+介绍了规划和学习它们之间的\textbf{相同点（一同）}，以及如何把它们\textbf{统一}在 Dyna-Q 这整个的大框架里头。
+而且它们当中的每一步，其实都是\textbf{可以迭代来做}的，不是一蹴而就的。
+
+我们这一节呢就到这里。然后下一节开始，我们会针对这个具体的——其实还是会用到这个 Dyna 架构——
+在它上面引发的一系列复杂问题，我们会详细去讨论。好，我们这节课就到这里。
+
+\clearpage
+\section{算力聚焦}
+\begin{quote}
+\small\itshape 本节继续第八章的讲解。上一节我们从 high level 的角度介绍了规划与学习，
+进而提出了 Dyna Architecture 这个框架，并在最后给出了一个集中体现该框架特点的实例化算法——Dyna-Q。
+这一节我们就从 Dyna-Q 出发，看由它所引发的一些问题。核心只有一个：\textbf{算力如何聚焦}——
+怎么把有限的规划算力，聚焦到最有价值的那些状态动作上去。
+我们会依次讲到 Dyna-Q+（针对探索）、优先级扫描（backward focusing）、轨迹采样（forward focusing），
+并和纯随机的均匀扫描做对比。
+\end{quote}
+
+\subsection{从 Dyna-Q 出发：两个结合}
+
+哈喽，大家好，我们这一节继续我们第八章的讲解。上一节的话，我们从 high level 的角度介绍了一下规划与学习，
+进而提出来了一个叫做 \textbf{Dyna Architecture} 的框架；然后我们在最后又介绍了一个实例化的算法，
+就是一个具体的算法，它集中体现了 Dyna Architecture 它的特点，那这个算法就是 \textbf{Dyna-Q}。
+我们这节就从 Dyna-Q 出发，看由 Dyna-Q 它所引发的一些问题。
+
+Dyna-Q 我们说，它具体的、它最主要的特点是什么呢？它最主要的特点就是体现了\textbf{规划与学习相结合}这个特点。
+OK，我把这个写出来。什么是规划和学习？其实简而言之，就是\textbf{学与思相结合}。我想这个大家应该都不陌生——
+孔子曾经说过，``学而不思则罔，思而不学则殆''，这一句话就把它给总结了。
+学呢当然就是 learning，进一步写一下，学指的就是 \textbf{learning}；思指的就是 \textbf{planning}。
+其实把 planning 翻译成``思''，我觉得是更形象。
+
+OK，我们具体地来看一下。其实上一节最后，我们实际上是大概提了一下，那个 Dyna-Q 的算法分成 (a) 到 (f) 几步。
+我们先把这个算法重新摆出来，照着它来分析：
+
+\begin{tcolorbox}[colback=gray!4,colframe=black!70,title=\textbf{Dyna-Q 算法（回顾）},breakable]
+对所有 $s\in\S,\ a\in\A(s)$，初始化 $Q(s,a)$ 与 $\mathrm{Model}(s,a)$。\\[2pt]
+\textbf{无限循环}（直接学习 + 模型学习，即 learning 部分）：
+\begin{enumerate}[label=(\alph*),leftmargin=2.4em,itemsep=2pt]
+  \item $S\leftarrow$ 当前状态；
+  \item $A\leftarrow \varepsilon\text{-贪心}(S,Q)$；
+  \item 采取动作 $A$，观察到 $R$ 及 $S'$；
+  \item $Q(S,A)\leftarrow Q(S,A)+\alpha\big[\,R+\gamma\max_a Q(S',a)-Q(S,A)\,\big]$；\hfill（direct RL）
+  \item $\mathrm{Model}(S,A)\leftarrow R,S'$。\hfill（model learning）
+\end{enumerate}
+\textbf{(f) $n$ 次循环}（planning 部分）：
+\begin{enumerate}[label=,leftmargin=2.4em,itemsep=2pt]
+  \item $S\leftarrow$ 随机选择之前观测过的状态；
+  \item $A\leftarrow$ 随机选择 $S$ 状态下采取过的动作；
+  \item $R,S'\leftarrow \mathrm{Model}(S,A)$；
+  \item $Q(S,A)\leftarrow Q(S,A)+\alpha\big[\,R+\gamma\max_a Q(S',a)-Q(S,A)\,\big]$。
+\end{enumerate}
+\end{tcolorbox}
+
+其中呢，从 (a) 到 (e)，它体现的都是\textbf{学习}，学习的话我就用 learning 来表达，就这部分都是 learning；
+然后 (f) 这整个，它表达的实际上就是 \textbf{planning}，就是``思''的问题。
+
+更具体的，这个 (a)(b)(c)(d)(e)：其中的 (a)(b)(c)，我们把它称作什么呢？把它称作 \textbf{real experience}，
+也就是这三步，实际上就是一个真实的经验，对吧，就叫 real experience。
+然后 (d) 这一步，它是直接拿这个经验——这个就是 $S,A$，然后出来一个 $R,S'$——这是一个跟实际环境交互所得到的一个经验；
+然后我们拿这个经验，它就直接去对这个 $Q$ 进行一个常规的更新。那这一步，我们一般情况下把 (d) 这一步称作什么呢？
+它体现的就是 \textbf{Direct RL}，直接强化学习。然后 (e) 这一步，我们上一节介绍过，这个实际上是\textbf{实际经验}的学习问题，
+就是 \textbf{Model Learning}，把它称作 Model Learning。
+
+所以呢，这里面虽然都是学习，但 (d) 反映的是直接的强化学习，(e) 反映的是 model learning，对吧。
+而 (f) 下面这整个 $n$ 次循环，实际上体现的就是一个 planning 的动作。那这里面你看，这三步实际上集中体现的就是一个\textbf{模拟经验}——
+它不是 real experience，所以这儿我应该写上叫 \textbf{simulated experience}。
+
+所以呢，\textbf{第一个结合}，就是从 high level 角度，它是\textbf{学与思的结合}：这边是学习（learning），这边是思（planning）。
+然后\textbf{第二个结合}，就是\textbf{实与虚的结合}，虚实结合，对吧。虚的话当然是 simulated experience（我用蓝色写这个``虚''），
+总之就是对于这个经验的一个利用问题——你怎么使用这个经验；实的话就是 real experience。
+所以说 Dyna-Q，它其实就体现了这两个结合：学与思的结合、虚与实的结合。
+
+\subsection{强化学习的核心矛盾}
+
+好，我们进一步来看一下。我们说这个强化学习，就整个这个 Dyna Architecture，它里面有一个集中的矛盾，
+或者说强化学习集中的一个矛盾是什么？它的核心矛盾是什么？\textbf{强化学习核心的矛盾}，如果用一句话来概括的话，应该是这样的：
+
+\begin{center}
+\fbox{\parbox{0.92\textwidth}{\centering
+\textbf{资源的有限性} 与 \textbf{状态动作二元组空间的无限性} 之间的矛盾。}}
+\end{center}
+
+二元组我就不写了，我就写这个尖括号 $\langle S,A\rangle$ 代表二元组，然后空间无限性。
+这个我觉得还是比较容易理解的。资源，顾名思义，当然指的是我们计算机的资源是有限的。
+那从两个维度来看——比如说从\textbf{时间}和\textbf{空间}两个维度来看：
+
+\begin{itemize}[leftmargin=1.6em,itemsep=2pt]
+  \item 首先\textbf{时间}：我们不可能无限地等下去，对吧。所以时间集中体现的，其实就是 \textbf{CPU 的计算}，
+        所以这里面的资源，时间指的是 CPU 是有限的，是计算资源；
+  \item \textbf{空间}：当然指的是 \textbf{memory}（内存）。这个 memory 也很容易理解。
+\end{itemize}
+
+我们在执行任何一个传话区——不一定是 Dyna-Q——这个 CPU 资源就不用说了，你遇到循环肯定是耗 CPU 的。
+那空间这个 memory 怎么体现呢？你比如说，假如说你要用一个常规的 \textbf{Q-table}，那这个 Q-table 你是不是要放在内存当中？
+所以这个指的就是 memory，集中体现的主要是 memory。
+
+如果你的这个空间无限呢，或者说接近无限——总而言之，相对于这个计算资源来讲，你可以认为它是无限的；
+或者说，即便是有限的，它也是非常多的。那如果是巨量的这种空间的话，对于我们有限的资源来说，你可以假定它就是无限的。
+所以这个其实也没有特别需要解释的。其实就是说，\textbf{我们需要做出折中}。
+
+一般情况下，我们把这个计算资源统称为\textbf{算力}。也就是说，我们手上就有这么多钱，
+我们应该\textbf{把钱花在刀刃上}。所以说，强化学习里面各种各样的算法，无论哪一种算法，它其中最主要要解决的，就是要解决这个矛盾。
+
+\subsection{难点：exploration 与 exploitation}
+
+那解决这个矛盾，最主要的一个难点在什么地方呢？或者说 challenge 是在什么地方呢？就是说，它并不是那么简单。
+首先，这个算力，你比如说在 Dyna-Q 这个算法里面，算力主要集中在 \textbf{planning} 这个层面，
+对吧，这个 $n$ 是一个 $n$ 次循环。当然前面也需要算力，但是整体的算力主要是\textbf{聚焦在 planning} 上。
+
+但是呢，对于这个 planning，大家可以看一下，这个很容易看出来：它的算力聚焦，其实\textbf{没有聚焦}。
+为什么说它没有聚焦？因为你看见它那两个``随机''了没有？它用的全都是随机的——
+``随机选择之前观测过的状态''、``随机选择 $S$ 状态下采取过的动作''。也就是说，
+它对那个近乎于无限的状态动作二元组空间来说，\textbf{它没有分别性}，就是完全纯随机的。
+
+那这就有问题了，肯定有问题，对吧。你如果对所有的状态空间都\textbf{一视同仁}的话，你的效率会非常的低。
+所以它这个难点就是说：这个算力要\textbf{有所聚焦}，但是又\textbf{不能太聚焦}。什么意思呢？
+你如果说，你只是把你的算力聚焦在某一些状态动作二元组上面，而忽略了其他的一些状态动作空间，
+有可能你被忽略的那一部分，实际上有一些\textbf{非常重要}的状态动作。
+
+所以说这个难点主要还是体现在什么地方呢？体现在这个 \textbf{exploitation 跟 exploration 之间的矛盾}，
+也就是要把它兼顾两者。我们一般翻译叫``开发''跟``利用''，但还不如这个英文更准确一点，用英文更容易理解。
+它难就难在：你 exploration 跟 exploitation 你两个都要用，你都要满足。
+而这两者之间，实际上本身是一个\textbf{矛盾统一体}——它们之间实际上就是有一定对立的一个层面。
+就是说，你用在 exploration 上面的算力多了，你用在 exploitation 上面的算力自然就会减少；
+但是在整体上，你又不能顾此失彼。\textbf{这就是难点。}
+
+所以我们下面所有的讨论，其实都是针对它这个算力资源，就是\textbf{算力如何聚焦}的问题。
+
+\begin{center}
+\begin{tikzpicture}[>=Stealth,node distance=6pt]
+  \node[draw,rounded corners,fill=red!5] (core)
+    {\parbox{0.8\textwidth}{\centering \textbf{核心矛盾}：资源的有限性 $\;\Longleftrightarrow\;$ $\langle S,A\rangle$ 空间的无限性}};
+  \node[below=12pt of core,draw,rounded corners,fill=blue!4] (dif)
+    {\textbf{难点}：\ exploration\ \ \&\ \ exploitation};
+  \draw[->] (core) -- (dif);
+\end{tikzpicture}
+\end{center}
+
+\subsection{为什么纯随机不行：随机 + 观测过}
+
+首先，算力不可能不聚焦。那你什么都不做的话，那就是\textbf{纯随机}。Dyna-Q 的话，它其实就是纯随机，那它肯定是有问题的。
+
+不过这里面还不光是纯随机的问题。你首先看这样——``随机选择之前观测过的状态''这句话，里面有两个关键词：
+
+\begin{itemize}[leftmargin=1.6em,itemsep=3pt]
+  \item \textbf{``随机''}二字：首先你有``随机''这个词，就说明你的利用、也就是 \textbf{exploitation 做得不够}。
+        你没有分别性，这就有问题。
+  \item \textbf{``观测过''}三个字：也就是说，它即便随机选择，它也是只选择那些曾经发生过、曾经被观测过的状态。
+        而曾经观测过，其实指的就是那个 \textbf{real experience}——曾经的历史经验，而且是真实的经验。
+\end{itemize}
+
+那历史的经验，首先它是\textbf{有限的}，对吧。我们不可能说有无限的真实历史经验，因为真实经验本身也是有代价的。
+另外一个，基于具体的模型来讲，在真实经验当中，很有可能有一些状态动作二元组\textbf{从来都没有发生过}，
+但这并不意味着那些不重要。因为每一个模型、具体到一个真实的经验的时候，确实有可能它发生的概率非常低，
+由于你的经验是有限的，所以很有可能它从未发生过。如果你用 Dyna-Q 这个算法的话，那它的 \textbf{exploration 也做得不够}。
+
+所以说就这一句话，我们基本上可以做出判断：``随机''二字可以证明它的 \textbf{exploitation 做得不足}；
+而``观测过''三个字，体现的是 \textbf{exploration 不足}——因为它只去选那些观测过的。
+
+\begin{center}
+\begin{tikzpicture}[node distance=4pt]
+  \node[draw,rounded corners] (a) {``\,随机\,''$\;\to\;$ exploitation 不足};
+  \node[draw,rounded corners,right=1.4cm of a] (b) {``\,观测过\,''$\;\to\;$ exploration 不足};
+\end{tikzpicture}
+\end{center}
+
+\subsection{没有万能算法：bias 与算力聚焦}
+
+针对于此呢，就有各种各样的解决方法。但是到目前为止，我们实际上还没有出现一个能包打天下的算法、
+一个最厉害的算法，然后就把所有问题都解决了——\textbf{没有}。我们会推出各种各样的算法、各种各样的改进方法，
+那每一种改进呢，都有它一定的 \textbf{bias}，也就是有一定的偏见，或者说偏执，我们一般翻译成\textbf{偏置}。
+这个词其实在机器学习里面也经常出现，对吧。
+
+你有所偏执，然后针对你的偏执，你把你这个算力才会有所聚焦。也就是说，不同的模型、你解决的不同的问题，
+基于你对模型的理解，有可能会选择不同的偏置；那不同的偏置，又带来不同的算力聚焦的算法。
+所以说\textbf{没有一个一统天下的算法}，说 OK，无论什么样的具体问题，你只要采用这种算法就绝对 OK 了——
+不可能，至少现在还没有出现。
+
+OK，好，我们看我们第八章对于这个 Dyna-Q，针对它的一些不足，看它都进行了哪些改进。
+所以说它的一个核心问题，就是\textbf{算力聚焦问题}。我就把这个``算力聚焦''写到这。
+首先 Dyna-Q，我先摆上，就是\textbf{不聚焦}。
+
+\begin{center}
+\begin{tikzpicture}[node distance=8pt,every node/.style={font=\small}]
+  \node (t) {\textbf{算力聚焦}};
+  \node[below left=10pt and -1.2cm of t] (d0) {Dyna-Q（不聚焦）};
+  \node[below=4pt of d0] (d1) {Dyna-Q$+$（改 exploration）};
+  \node[below=4pt of d1] (d2) {backward focusing\ ：优先级扫描};
+  \node[below=4pt of d2] (d3) {forward focusing\ ：轨迹采样};
+  \draw[->] (t.south) -- (d0.north east);
+\end{tikzpicture}
+\end{center}
+
+\subsection{改进一：Dyna-Q+（针对探索不足）}
+
+\textbf{第一个改进}，我先写上，叫 \textbf{Dyna-Q+}。Dyna-Q+ 是什么意思呢？就是说，它先解决 exploration 这个不足，
+先对这个不足看能不能进行一些改进。对于那个``随机''呢，它仍然还保持不变，它先针对 exploration 不足来改。
+
+简单来说，Dyna-Q+ 它就是针对 Dyna-Q 当中``它只去选择观测过的状态''做一些修正。什么意思呢？就是说，它的\textbf{偏执}、
+它的假设是：对于那些从未出现过的状态动作二元组，或者说已经曾经出现过、但是距离上一次出现已经很久没再出现的，
+它采用了一个\textbf{计数器}。
+
+我大概写一下：它对任何一个状态动作二元组 $\langle S,A\rangle$，配了一个计数器（我们假设就叫 count）。
+这个计数器记录的是什么呢？记录的是一个\textbf{时间}，我们假设用 $\tau$ 来代替这个时间。这个时间指的是什么呢？
+就是说，它\textbf{距离上一次被 visit 之后过去了多久}。
+
+那这个就比较巧妙：如果它这个 $\tau$ 时间越大，我们就赋予它\textbf{更大的概率被选中}。
+原先是如果没有出现过的话，就一定不会被选中；现在不一样了——现在如果某个二元组从未被观测过，
+那就意味着从第零时刻起（你这个程序从第零时刻起），这个状态动作二元组就一直没有被观测，
+所以它实际上是一种极端情况，它如果一直不被观测的话，这个 $\tau$ 会越来越大。
+
+我们会把这个 $\tau$ 这个因子加入到\textbf{评价体系}当中。比如说，给它那个 reward——
+书上有一种做法，就是把它在每一个动作做完之后那个 reward 上，给它加一个跟 $\tau$ 有关的修饰项，
+用来修饰它（书上常用的形式是 $R+\kappa\sqrt{\tau}$ 这种``奖励加成''）。具体的细节我们就不管了，
+它的思路大概就是说：让 $\tau$ 也参与计算、参与这个价值评估。
+
+\begin{center}
+\begin{tikzpicture}[>=Stealth,node distance=10pt,every node/.style={font=\small}]
+  \node[draw,rounded corners] (sa) {$\langle S,A\rangle$};
+  \node[draw,rounded corners,right=1.2cm of sa] (c) {count $\to\ \tau$（距上次 visit 的时长）};
+  \node[draw,rounded corners,below=8pt of c] (r) {奖励加成\ $R+\kappa\sqrt{\tau}$};
+  \draw[->] (sa) -- (c);
+  \draw[->] (c) -- (r);
+\end{tikzpicture}
+\end{center}
+
+这是它的一个想法。这样的话，它就保证了在每一次循环的过程当中，给那些久未被访问、或从未被访问的二元组，
+也附给它一定的概率能够被选中。OK，这个就是 Dyna-Q+。那 Dyna-Q+ 它最主要的，其实还是稍微改善了一下
+这个 \textbf{exploration 不足}的这种情况。这是 Dyna-Q+ 的一个想法。
+
+\subsection{改进二：backward focusing（优先级扫描）}
+
+那\textbf{第二种方法}，是基于这样的一个假设。现在我们还是要回到 Dyna-Q 的问题：Dyna-Q 不是有问题吗，
+就是因为它随机了、它一视同仁了，对所有状态动作都一视同仁所造成的问题吗。OK，那我现在就\textbf{有了分别心}不就好了吗？
+我定义出来什么是``好''，那``不好''自然也就知道了。那怎么去定义这个``好''呢？
+
+书上有一种极端的例子，就是引用那个\textbf{迷宫问题}的例子。因为迷宫问题，状态都是很清晰的。
+比如说我当前处在某一个状态，但我下一步不知道怎么走。比如说这就是迷宫，很简单的迷宫——
+
+\begin{center}
+\begin{tikzpicture}[scale=0.6]
+  \draw (0,0) grid (4,4);
+  \node at (0.5,0.5) {\small $S$};
+  \node[fill=green!20] at (3.5,3.5) {\small exit};
+  \draw[->,thick,red] (0.7,0.7) -- (1.4,1.4);
+\end{tikzpicture}
+\end{center}
+
+我当前处在这个状态 $S$，那我很清晰地知道，它的\textbf{目标状态}就是这个出口（exit）。
+那我不知道我下一步走到哪比较合适，那好吧——我既然知道目标状态，那我\textbf{通过这个目标状态往前推}不就知道了吗。
+
+我想大家小时候不知道，在那个公园里面（我印象当中），有一些用竹篱笆扎出来的那种迷宫。
+那种迷宫的一种玩法就是你不停地试；还有一种想法，就是说你\textbf{从那个出口往前去推}——
+从出口往前找它的\textbf{前继状态}，然后前继再找前继。这样的话，我就相当于一种\textbf{回溯}了。
+不能完全说回溯，就是说一直找前继、一直找前继，总能找到这个起点，那我就知道下一步要走哪一个状态比较合适了。
+
+当然，这种想法我们一般把它称作 \textbf{backward focusing}，就是\textbf{后向聚焦}（书上有时候也翻译成``反向聚焦''，
+这无所谓）。它的思路就是这个 backward。
+
+当然，这个迷宫问题由于它比较简单，我们是很清晰地知道它的目标状态就在那个 exit、那个出口那儿。
+但对于大部分我们要解决的实际问题来讲，目标状态你根本就不知道在哪，你也不可能定义出来。
+所以我们是\textbf{借鉴}它这种反向聚焦的\textbf{思路}。
+
+反向聚焦的思路是这样的：就是说，我们其实并不需要非得知道那个目标状态，我们\textbf{只需要知道``好''的那个状态动作}就足够了。
+我们不需要把那个最好的给找出来，我们就找到``好''的就好了。就是说，假定我能找出来——我设定一个规则，
+我依据这个规则，我能定义出来哪些状态动作是好的。
+
+比如说，我就定义它的 $Q$，谁大谁就是好的。比如说有 $Q(S_1,a)$、$Q(S_2,a)$、$Q(S_3,a)$，
+假如说 $Q(S_1,a)$ 比那个 $Q(S_2,a)$、$Q(S_3,a)$ 都大，那我就认为 $S_1$ 这个就是好的。
+
+好，一旦我有了这样一个``这个是好的''的确定之后，那就好办了：那当前我以 $S_1$ 为``好''的状态，
+我就去\textbf{找它的前继状态}。它的前继状态有可能好几个，对吧。比如说我找出来 $S_1$ 是好的，那好办，
+我把它的前继——比如说 $S_3$、$S_4$、$S_5$——全部都拿过来。
+
+用这种方法，我不就\textbf{有了分别心}吗？就是说，以这个为起点，然后我在做这个 (f) 循环的时候，
+我就\textbf{不再随机了}：我就去看一下它的前继，就是它是从哪来的、有可能从哪过来。这总是能拿到的。
+我把 $S_3,S_4,S_5$ 就挑出来，放到一个\textbf{队列}里面——放到一个\textbf{优先级队列}里面，按照它的优先级排，
+优先级当然就是它的 $Q$ 值了（$Q$ 加价值函数，我们已经定义过了）。
+
+好，那放到优先级队列里面，下一次我就从优先级队列里面去\textbf{选一个最好的}：根据这个优先级选一个最好的。
+比方说选中 $S_5$ 是最好的，那又把它的前继给找出来，就这样一层一层地去做。
+那这样的话，它其实就是我们\textbf{人工地建立的分别心}了，也就是其实就做到了\textbf{有所聚焦}了。
+
+那这个方法，由于我们借助了优先级队列，所以一般把它叫做\textbf{优先级遍历（优先级扫描，prioritized sweeping）}算法，
+它就是 backward focusing 的一个实例化算法。
+
+\begin{tcolorbox}[colback=blue!3,colframe=blue!55!black,title=\textbf{优先级扫描（prioritized sweeping）的要点}]
+\begin{enumerate}[leftmargin=1.6em,itemsep=2pt]
+  \item 维护一个\textbf{优先级队列}，队列中的 $\langle S,A\rangle$ 按优先级排序；优先级取为更新所引起的
+        \textbf{TD 误差绝对值} $|\delta|=\big|R+\gamma\max_a Q(S',a)-Q(S,A)\big|$（变化越大越值得被规划）。
+  \item 每次从队列\textbf{顶部取出}优先级最高（$|\delta|$ 最大）的二元组进行一次价值更新。
+  \item 该更新若使某状态价值显著变化，就去找它的\textbf{所有前继}（predecessor）状态动作，
+        估计它们的 $|\delta|$，超过阈值则\textbf{压入队列}（前驱回溯）。
+  \item 如此一层一层向前回溯，把算力优先花在``变化大、最值得更新''的状态上，而不是均匀随机扫描。
+\end{enumerate}
+\end{tcolorbox}
+
+\subsection{改进三：forward focusing（轨迹采样）}
+
+那既然有 backward focusing，那当然也有 \textbf{forward focusing}，对吧，\textbf{前向聚焦}。
+前向聚焦其实是最符合我们的思维习惯的。
+
+比如说两个人下象棋。我想每一个人在下象棋的过程当中，或者下其他棋——围棋、军棋都一个样子——
+你在下的时候，你不可能说随机去选一步，对吧。你总是要\textbf{往前想一想、推算推算}。
+比方说我走了这一步，那我不可能说不假思索直接就来，要么我就被将死了。
+所以一般情况下，我会在大脑当中去 planning 一下：怎么 planning 呢？我为了做出``下一步要选哪一个''这个决策，
+我肯定往这放一下、再往前走一走。就比方说，下围棋的时候，我们说人家——我们最多只能想两到三步，
+人家有可能会想七到八步，那水平就比我们高。这就叫前向聚焦。
+
+所以说前向聚焦它是什么特点？它就是\textbf{着眼于、立足于当下状态}，就是当前状态；立足于当前状态之后呢，
+我以当前状态为起点，往前去推算推算，就是说我往前去多走几步。
+
+所以说你看这个 planning，它就可以对它进行改造一下。怎么改造呢？你看，这实际上是 $n$ 次循环，
+在 Dyna-Q 里面，每一次循环里面它实际上是\textbf{不成链条}的——它实际上是只走了一步：比如 $\langle S,A\rangle$，
+就是直接从 $\langle S,A\rangle$ 里面，通过 model 直接拿到一个 $R$ 跟 $S'$，直接就结束了，它直接更新，然后就下次循环了。
+
+所以说前向聚焦什么意思？\textbf{不单单走一步，往前走}：有可能如果你算力足够的话，你可以一直走，
+走成一个\textbf{轨迹}，就走到这一幕（episode）结束、走到这一盘棋局结束。就是我在大脑当中 planning，
+如果我的水平比较高，我直接可以算到这个最后一步，那当然可以啊——虽然它也是模拟的（simulated）。
+
+OK，那这个就是说，我们有一个名词，这叫\textbf{轨迹采样（trajectory sampling）}。
+轨迹采样就是 \textbf{forward focusing 的一种实现}。也就是说：优先级扫描的思想是 backward focusing，
+它的一个具体实现是优先级遍历；而轨迹采样的思想是 forward focusing，它的一个具体实现是轨迹采样。
+
+你说不用轨迹采样，可不可以实现这个前向聚焦？当然可以。你比如说我们当时讲的\textbf{动态规划}，
+它其实就——你可以认为它其实就是这种前向聚焦（从当前/全部状态出发系统地向前展开）。
+
+\begin{center}
+\begin{tikzpicture}[node distance=10pt,every node/.style={font=\small},>=Stealth]
+  \node[draw,rounded corners] (b) {backward focusing\ $\to$\ 优先级扫描（前驱回溯）};
+  \node[draw,rounded corners,below=8pt of b] (f) {forward focusing\ $\to$\ 轨迹采样（沿轨迹前展）};
+\end{tikzpicture}
+\end{center}
+
+\subsection{小结}
+
+OK，好，我们这一讲就主要介绍到这里。这一节我们围绕\textbf{算力聚焦}这一个核心问题，串起了几条改进线索：
+
+\begin{itemize}[leftmargin=1.6em,itemsep=2pt]
+  \item Dyna-Q 的 planning 是\textbf{纯随机、均匀扫描}的——``随机''说明 exploitation 不足，``观测过''说明 exploration 不足，所以\textbf{不聚焦}；
+  \item \textbf{Dyna-Q+}：用计数器 $\tau$ 给久未访问的二元组奖励加成，缓解 \textbf{exploration 不足}；
+  \item \textbf{优先级扫描（backward focusing）}：用优先级队列按 $|\delta|$ 排序、做前驱回溯，把算力聚焦到``变化最大、最值得更新''的状态；
+  \item \textbf{轨迹采样（forward focusing）}：从当前状态出发，沿一条轨迹往前多走几步乃至走到本幕结束。
+\end{itemize}
+
+下一讲的话，我们就会从\textbf{另外一个维度}去看算力聚焦问题。OK。
+
+\clearpage
+\section{决策时规划（Decision-time Planning）}
+\begin{quote}
+\small\itshape 本节继续探讨 planning 与 learning 的问题。上一节我们从 high level 的角度分析了 Dyna 的问题，
+引出了「算力聚焦」这个核心矛盾。这一节我们换一个维度，从「时机」的角度去看 planning：先区分
+\textbf{后台规划（background planning）}与\textbf{决策时规划（decision-time planning）}，
+再依次介绍决策时规划的几种实现思路——\textbf{启发式搜索}（期望更新）、\textbf{预演算法 rollout}（蒙特卡洛采样）、
+以及\textbf{时序差分搜索}（Dyna-2）。决策时规划适合实时、不需要保存全部状态价值的场景。
+\end{quote}
+
+\subsection{从「算力聚焦」到 planning 的两个维度}
+
+Hello，大家好，我们这一节呢继续来探讨这个 planning 和 learning 的问题。上一节我们是从 high level 的角度，
+去分析了一下这个 Dyna 到底有什么问题，从而呢，我们尝试去改进 Dyna 的某一些环节。在那个过程当中，
+我们引出了这个\textbf{算力聚焦}的问题。算力聚焦呢，其实就是为了克服、或者说改进强化学习里面的那个矛盾——
+也就是\textbf{强化学习的矛盾}：\textbf{计算资源的有限性}，和\textbf{状态--动作二元组空间的无穷性}
+（或者说无限性、逼近无限性）之间的矛盾。短言之，就是\textbf{算不过来了}，说白了就是这么回事。
+
+然后我们针对这个矛盾，提出来这么一些方法。那总结一句话的话，其实就是：我们实际上是探讨了
+\textbf{如何去做算力聚焦}这个问题，也就是「\textbf{怎么做（how）}」的问题。那我们这一节，来看一下另外一个维度。
+
+当然，我们说算力聚焦的话，一般通常指的就是这个 planning——\textbf{planning 承载了最多的算力}。
+所以这个 planning，我们这一节换一个角度，从\textbf{「何时（when）}」的角度去看一下它，
+也就是 \textbf{planning 发生的时机}的问题。
+
+\subsection{回到 Dyna 的大循环：planning 发生在哪一步}
+
+好，我们先来看一下这个 Dyna 的视图（view）。它里面的 planning 是蓝色部分，我已经画出来了。
+我们就仅看这个无限循环，看整个循环本身。在整个循环本身里面，先是绿色部分 learning，
+绿色部分里面又包含了 real experience（真实经验）。
+
+\begin{tcolorbox}[colback=green!4,colframe=green!45!black,title=\textbf{Dyna 大循环（回顾）：决策 (b) 与规划 (f) 的位置},breakable]
+\textbf{每一步（real experience，绿色 learning 部分）：}
+\begin{enumerate}[label=(\alph*),leftmargin=2.2em,itemsep=1pt]
+  \item $S \leftarrow$ 当前状态；
+  \item $A \leftarrow \varepsilon\text{-}$贪心 $(S,Q)$；\hfill\textcolor{green!45!black}{\small$\leftarrow$ 这一步称作\textbf{决策}}
+  \item 采取动作 $A$，观察 $R$ 及 $S'$；
+  \item $Q(S,A)\leftarrow Q(S,A)+\alpha\!\left[R+\gamma\max_a Q(S',a)-Q(S,A)\right]$；\hfill\textcolor{green!45!black}{\small direct RL}
+  \item $\text{Model}(S,A)\leftarrow R,S'$；\hfill\textcolor{green!45!black}{\small model learning}
+\end{enumerate}
+\textbf{重复 $n$ 次（planning，蓝色部分，simulated experience）：}
+\begin{enumerate}[label=(f),leftmargin=2.2em]
+  \item $S\leftarrow$ 随机选择之前观测过的状态；\quad $A\leftarrow$ 随机选择 $S$ 状态下采取过的动作；\\
+        $R,S'\leftarrow \text{Model}(S,A)$；\quad
+        $Q(S,A)\leftarrow Q(S,A)+\alpha\!\left[R+\gamma\max_a Q(S',a)-Q(S,A)\right]$。
+\end{enumerate}
+\end{tcolorbox}
+
+我们重点看 real experience 的第二步，也就是 (b) 这一步。我们一般情况下，把这一步称作\textbf{决策}。
+做决策其实很简单：就是你当前比如说处于 $S$ 这个状态，那你如何选择这个动作，
+下一个动作应该做什么样的动作。(b) 的话就是说，它根据当前的状态，以及当前的这个 Q-table，
+然后构造出来一个 $\varepsilon$-贪心策略，也没有过多的其他的一些思考，就直接用这个策略，
+然后选出来一个 $A$。
+
+我们说，这个 (b)——这个做决策的过程呢，它和这个 (f)，也就是和 planning 本身，
+\textbf{没有一个直接的关系}。当我说「直接的关系」的时候，是什么意思呢？就是在这个大循环里面，它没有直接的关系。
+这是显然的——因为 (b) 先发生了嘛，先做完决策了，对不对？而且它做决策的时候，这个 (f) 都还在后面呢。
+它在时间上都已经决定了，它跟它肯定是没有关系了。
+
+所以我们把这种 planning，一般称作：就是说在你做决策的时候，跟你 planning 其实没什么关系。
+当然，你要说\textbf{间接关系}，那当然有关系了。什么意思呢？就是说这个 $\varepsilon$-贪心策略，
+在构造的时候，是依据了大 $Q$ 的；那大 $Q$ 的话，是在\textbf{上一轮、上一个大循环}的时候——
+你看，planning 的目的，不就是更新这个大 $Q$ 嘛。当然这个我们称之为间接关系，它还是有关系的。
+但是如果说\textbf{直接关系}，也就是在同一个循环里面，它肯定是没有关系的，很显然，从时间上就已经判断出来了。
+
+\subsection{后台规划 vs.\ 决策时规划}
+
+我们一般把这种 planning，叫做\textbf{后台规划}，也就是 \textbf{background planning}。
+如果把这个 planning 也看作是算力聚焦这个问题的话，那很显然，它探讨的是「when」的问题——
+也就是 planning 在「什么时候」发生的问题。
+
+\begin{tcolorbox}[colback=blue!4,colframe=blue!55!black,title=\textbf{When（何时）做 planning：两种时机}]
+\textbf{后台规划（background planning）：}与决策\emph{解耦}。planning 在后台慢慢做（如 Dyna 的 $n$ 次内循环），
+它和当前这一步决策没有\emph{直接}关系，只通过更新 $Q$-table 产生\emph{间接}影响。\\[4pt]
+\textbf{决策时规划（decision-time planning）：}为当前决策\emph{服务}。当前处于 $S$，想选一个更合适的 $A$，
+就在「脑子里」预演、计算一下，把有限算力\textbf{聚焦在「下一步该怎么走」这一个问题上}。
+\end{tcolorbox}
+
+那当然，与后台规划相对应的，那就是\textbf{决策时规划}。也就是说，我在做决策的时候——
+也就是我当前处于 $S$、我想选择一个更合适的 $A$——那我可不可以\textbf{不用}这个 $\varepsilon$-贪心策略呢？
+当然可以。我能不能在大脑当中\textbf{预演一下}、自己\textbf{计算一下}呢？当然可以，而且这还非常符合我们日常的经验。
+
+比如我们下棋的时候，无论你下各种棋，你总是有\textbf{时间考虑}的。比如你下象棋，考虑个两分钟、五分钟，
+无所谓，都是可以的。当然，打篮球就不行了——打篮球它对时间实际上是有限制的。所以说，
+我们一般把这种「就跟着决策、辅助做决策」的这个过程，用「规划」来描述的话，
+我们就直接把它称作\textbf{决策时规划}。
+
+\subsubsection*{两者不矛盾：就像早餐和午餐}
+
+那我问一下：这个后台规划，跟决策时规划，他俩是不是矛盾的、是不是冲突的呢？\textbf{当然不矛盾了}。
+他俩只是 planning 的\textbf{时机不一样}而已。就好像吃饭一样——你说你早上八点可不可以吃饭？当然可以，
+这个时候吃饭那就叫早餐。那中午十二点你可不可以吃饭？当然也可以，你可以吃可以不吃，无所谓，
+这十二点的话你就叫午餐。也就是说，你吃午餐跟吃早餐，两个根本没有必然的关系，它也不会冲突，完全由你自由。
+
+所以呢，这个后台规划跟决策时规划，绝对是一个道理——你可以用、你可以不用，两个没有冲突。
+
+而且有的模型，你比如说就拿我们下棋这个例子来讲，一般棋盘是固定的，状态是固定的，
+你走完某一步之后，那个模型都是已经已知了。也就是说，你连前面那个学习 model 的步骤都不用去做了，
+那 model 实际上是已知的。那也就是说，你已知的话，你只需要做一个\textbf{决策时规划}就可以了。
+OK，这就是后台规划跟决策时规划的一个特点。
+
+\subsubsection*{用影视作品来理解决策时规划}
+
+当然，决策时规划的话，有一些影视剧其实就完全可以从决策时规划这个角度去考虑。
+比如说前一段时间，有一部网剧，就在公交车上发生了一系列的事情，它不停地进入了一个循环——
+那个循环其实也就是我们的决策时规划，我们可以认为它是不是真的、它是 \textbf{simulated experience}，
+是一些\textbf{模拟的经验}。
+
+当然，尼古拉斯·凯奇也曾经拍过一部、我个人认为非常好看的一部电影，叫《预见未来》（\emph{Next}）。
+里面最经典的一个片段，就是男主角能够\textbf{预演出未来若干种可能的走向}，然后从中挑出最有利于自己的那一条路去走——
+这其实就是一个非常形象的「决策时规划」的例子：站在当前这一刻，在脑海里把各种未来都模拟一遍，再决定当下这一步怎么动。
+
+看完这个片段之后呢，大家应该对这个\textbf{决策时规划}有一个比较形象的了解了。简而言之，
+决策时规划的最主要特点，我总结出来就\textbf{三个词}：
+
+\begin{center}
+\begin{tikzpicture}[node distance=0.4cm]
+  \node[draw,rounded corners,fill=red!6,minimum width=3cm] (a) {\textbf{不念过去}};
+  \node[draw,rounded corners,fill=red!6,minimum width=3cm,right=1cm of a] (b) {\textbf{关注当下}};
+  \node[draw,rounded corners,fill=red!6,minimum width=3cm,right=1cm of b] (c) {\textbf{畅想未来}};
+  \draw[->,>=Stealth] (a)--(b); \draw[->,>=Stealth] (b)--(c);
+\end{tikzpicture}
+\end{center}
+
+第一个是\textbf{不念过去}，然后是\textbf{关注当下}（就是关注当前的状态），然后是\textbf{畅想未来}。
+它一共就是这三个特点。它关注的就是当前的状态——大 $S$。我处在当前的这个状态下，我应该选择什么样的动作，
+对于我而言才是最好的。这就是决策时规划要解决的核心问题。
+
+\subsection{第一种实现：启发式搜索（Heuristic Search）}
+
+那接下来我们要讲的，就是这个决策时规划在具体操作上能有哪些方式。第一种我要讲的，我已经写出来了，
+就是\textbf{启发式搜索}。
+
+这个启发式搜索呢，其实并不是强化学习里面的概念，而是\textbf{人工智能里面传统经典}的、
+那种针对状态--动作空间的、AI 方面的一些算法。我们这里面呢，实际上是\textbf{借助}启发式搜索来为我们服务，
+来做这个决策时规划——我们只是拿过来用一下。所以我们当然不是专门讲启发式搜索的，
+我们主要是看一下：启发式搜索如何应用在规划这个层面。
+
+\subsubsection*{什么叫「启发式」搜索}
+
+启发式搜索，我们可以简单地理解：首先它一定是\textbf{搜索（search）}，无非就是在各种空间里面去 search。
+那 search 的话，你要么是\textbf{广度遍历}（广度优先），要么是\textbf{深度遍历}（深度优先）。
+那前面又加了一个定语，叫「启发式」。启发式搜索的话，就是说它的搜索并不是\textbf{盲目的}。
+
+假如说面对的是一棵树的话，你沿着这棵树——无论你在做深度遍历还是广度遍历的时候——
+你都有一定的\textbf{额外的信息}。我们就把这些额外的信息，认为是「启发式」，
+就是用「启发式」来形容这些额外的信息。这些额外的信息，可以是一些 \textbf{constraint}（限制），
+也可以是一些\textbf{目标函数}。那无论怎样，它跟普通的搜索还是有一定区别的——
+就是你在搜索的过程当中，你要考虑到你那些额外的信息。所以呢，它就是启发式搜索。
+
+\subsubsection*{为什么不用贪心策略：想要更 confident 的结果}
+
+那我们这就简单了：我当前处于 $S$，我就要找到那个 $A$——哪个 $A$ 对我而言是最好的。
+那贪心策略、$\varepsilon$-贪心策略，它比较简单，它没有去做过多的搜索，它只是看一下当前的这个 Q-table，
+比如说 $Q(S,A_1)$、$Q(S,A_2)$，它比较一下这两个，哪个大哪个就是好——贪心策略嘛，这是它简单的比较。
+
+那我们为什么不直接用贪心策略呢？其实意思就是说：我们这个时候，想让我们的搜索、
+或者说想让我们做出来的这个决策\textbf{更准确}、更接近当前真实的好坏。说白了，
+就是想要一个\textbf{更 confident（更有把握）}的结果。那这个时候，我就可以采用启发式搜索。
+
+\subsubsection*{以当前状态为根的回溯图}
+
+那具体的这棵树的话，它其实也比较容易理解：就是\textbf{以当前状态为根结点}，然后遍历所有可能性。
+这其实就是一个\textbf{回溯图（backup diagram）}——以当前状态为起点的一个回溯图。
+
+\begin{center}
+\begin{tikzpicture}[level distance=1.05cm,>=Stealth,
+   level 1/.style={sibling distance=3.0cm},
+   level 2/.style={sibling distance=1.5cm},
+   level 3/.style={sibling distance=0.75cm},
+   sn/.style={circle,draw,fill=white,inner sep=1.6pt},
+   an/.style={circle,draw,fill=black,inner sep=1.6pt}]
+\node[sn,label=above:{$S$}] (root) {}
+  child{ node[an]{}
+     child{ node[sn]{} child{node[an]{}} child{node[an]{}} }
+     child{ node[sn]{} child{node[an]{}} child{node[an]{}} }
+     edge from parent node[left,font=\scriptsize]{$A_1$}}
+  child{ node[an]{}
+     child{ node[sn]{} child{node[an]{}} child{node[an]{}} }
+     child{ node[sn]{} child{node[an]{}} child{node[an]{}} }
+     edge from parent node[right,font=\scriptsize]{$A_2$}};
+\node[right=4.4cm of root,font=\small] {$k=1$};
+\node[right=4.4cm of root,yshift=-1.05cm,font=\small] {$k=2$};
+\node[right=4.4cm of root,yshift=-2.1cm,font=\small] {$k=3$};
+\end{tikzpicture}
+\end{center}
+
+你看，这是当前这个状态 $S$（空心圆代表状态）；然后这是动作——\textbf{黑点、实心的就是动作}。
+比如说这个 action，$A_1$、$A_2$。然后一层一层往下走。那你到底能走到哪一层呢？
+比如说我们用 $k$ 代表它的层数：走到第一层的话，我用 $k=1$ 来代表；再下一层用 $k=2$；
+依此类推，再下面 $k=3$……你可以\textbf{一直走下去}，取决于你的算力资源有多大，你自己可以设定。
+
+所以从这个角度上来讲，如果把它全部展开的话，我们当然可以把这棵树全部都展完，展到\textbf{结束}的那一点。
+比方说你要下棋的话，那这一局如果结束的话，那其实就是\textbf{叶子节点}。我们假定每一个分支都不一定走到哪一层结束——
+那是不一定的。我们假定，如果说这个节点到下一个节点，它进入了\textbf{最后一个 action}，
+最后一个 action 的意思就是说：做完这个 action 就进入到\textbf{终结态}。比方说我用 $\bar{S}$ 来代表终结态，
+那它就直接进入终结态。你可以认为是这样一种状态。当然终结态我没有画出来，但总而言之就是这么个意思。
+所以说，它这棵树其实就是\textbf{穷尽各种可能性}，把这棵回溯图画出来，然后用 $k$ 来代表它的深度。
+
+\subsubsection*{$\varepsilon$-贪心策略 $=$ 只展到 $k=1$ 的特例}
+
+我们回过头来：假如我们先有了这棵树的话，可以回过头来看一下这个所谓的 $\varepsilon$-贪心策略。
+你可以把 $\varepsilon$-贪心策略，\textbf{看作是这棵树只展到 $k=1$} 的情形。你看，
+$\varepsilon$-贪心策略我们刚才说过，它就是比较 $Q(S,A_1)$、$Q(S,A_2)$，然后取一个 $\max$。
+换句话说，它就是从根 $S$ 出发，经过 $A_1$、$A_2$ 这些动作，进入到下一层的那几种状态——
+其实都是 $k=1$ 这一层的状态。所以我们实际上可以把\textbf{启发式搜索本身，看作是 $\varepsilon$-贪心策略
+（greedy / $\varepsilon$-greedy）在 $k=1$ 时的推广}；反过来，$\varepsilon$-贪心策略就是启发式搜索只展一层（$k=1$）的特例。
+
+\subsubsection*{目的：求出更准确的 $Q$（对 $q_*$ 的期望更新）}
+
+既然是穷尽各种可能性，那目的是什么呢？目的当然还是为了把那个我们认为\textbf{更准确的 $Q$}（那个大 $Q$）给求出来，
+也就是把 Q-table 求出来。那个 Q-table 的话，比如说我用 $s,a$ 来表达，它就应该是\textbf{期望更新}。
+
+期望更新，也就是说：它环境的那个动态特性 $p$，实际上是\textbf{已知}的（这是启发式搜索能做期望更新的前提）。
+我直接把板书上的式子写出来——它是对 $q_*$ 的期望更新：
+
+\begin{align}
+Q(s,a) \;=\; \sum_{s',\,r} p(s',r\mid s,a)\,\Bigl[\,r+\gamma\max_{a'} Q(s',a')\,\Bigr].
+\label{eq:hs}
+\end{align}
+
+这里面要注意：一开始我可能会写成 $\sum_{s'}\sum_{a'}\pi(a'\mid s')[\cdots]$ 那种形式，
+但那样写是\textbf{不对}的。我们知道，这儿用的应该是 $\max$，也就是\textbf{取最大值}——
+也就是 $\max_{a'} Q(s',a')$ 这一块。这一块的话，有点类似于我们 \textbf{Q-learning} 的那种更新模式：
+里面是 $r+\gamma\, Q(s',a')$，而这个 $a'$ 应该是在 $\max$ 下面去取它的最大值。
+当然，为了把这个 $a'$ 跟前面的 $a$ 区分开来，我这儿写成 $a'$。所以它应该是式 \eqref{eq:hs} 这个样子。
+
+所以说，这种更新模式其实就是\textbf{对 $q_*$ 的期望更新}。它的特点就是：在「更新」这个层面上，
+它跟我们那个 Q-learning 实际上是非常相似的——区别在于 Q-learning 是采样、自举的增量更新，
+而这里 $p$ 已知，所以做的是把所有 $(s',r)$ 都加权求和的\textbf{期望更新}。OK，这其实就是启发式搜索最主要的样子。
+
+\subsubsection*{深度遍历的次序：用弧线标注 $\max$}
+
+那你具体这个怎么更新呢？这个「取最大值」这一下，我们在图上一般会这样写：但凡是取最大值的地方，
+我们就用一个\textbf{弧形}把那些分支连起来代表它。那你要把这个 $Q(s,a)$ 求出来的话，
+你就得先把它的\textbf{后继状态} $s'$、$a'$ 那个对应的值要求出来。这实际上就相当于一个\textbf{深度遍历}了。
+
+\begin{tcolorbox}[colback=gray!4,colframe=gray!55!black,title=\textbf{深度优先求解的次序（self-consistent backup）}]
+要算根 $Q(s,a)$，需先递归算出后继 $Q(s',a')$。以一棵左右各两支、各再分两支的小树为例，
+深度优先遍历的访问次序大致是：先把最左边的叶子（动作节点，实心）求出来，编号 \textcircled{1}、
+\textcircled{2}；回到上一层的状态节点取 $\max$，得 \textcircled{3}；
+再下一支 \textcircled{4}、\textcircled{5}、\textcircled{6}……
+直到右半边 \textcircled{7}\,\textcircled{8}\,\textcircled{9}，
+最后才回到根这个大圆 \textcircled{10}。也就是说，根这个大圆的次序一定是\textbf{最后}的，
+整棵树就是照着\textbf{深度优先}的次序，自底向上把 $\max$ 一层层「兜」回到根。
+\end{tcolorbox}
+
+你看，先把最左边这个实心节点（动作）求出来，再把它旁边的求出来，然后回到状态节点取 $\max$；
+然后是左半篮的另一支……右半篮其实跟这是一个道理。因为我们是对 $Q(s,a)$ 嘛，
+所以\textbf{动作节点一定是实心的}，先把它给求出来，然后再对它上一层的状态节点取 $\max$。
+就这样照着\textbf{深度遍历}的思路，把次序标成 $1,2,3,4,5,6,7,8,9,10$——
+那它根节点的大圆肯定是最后一个（$10$）。OK，这样的话，我们把启发式搜索的几个核心要点就大概讲了一下。
+
+总结一下：启发式搜索这里面，我们实际上是\textbf{借助}启发式搜索来得到我们想要的这个 $Q(s,a)$。
+得到了 $Q(s,a)$ 的话，我给定当前这个状态大 $S$，我就知道我下一步这个动作应该怎么选了。
+当然，为了统一起见，公式里写的是小 $s$、小 $a$；而带大 $S$ 的，才是我们\emph{真正当前}的那个状态。
+
+\subsection{第二种实现：预演算法 Rollout（蒙特卡洛采样）}
+
+启发式搜索它是\textbf{期望更新}，那我们自然会有另外一个想法：我\textbf{不用}期望更新行不行？
+因为期望更新有一个矛盾：如果你的状态--动作空间非常大，虽然你可以通过控制 $K$（控制层数）来减少计算量，
+但这里有个矛盾——你想要的结果越精确，$K$ 就必须越大；$K$ 越大，再加上状态--动作空间本身也足够大的话，
+你的算力其实就全消耗在这个地方了。所以它的效率实际上还是值得商榷的。
+
+\subsubsection*{从横向「穷尽」到纵向「采样」}
+
+那另外一种做法，其实就是：我们\textbf{不再采用期望更新}，所以就不需要再去穷尽所有可能性了——
+每个分支不用都展全了。那我们其实可以往\textbf{纵向}发展。纵向发展的话，那其实就是\textbf{采样更新}了。
+
+采样更新的话，我们前面介绍过一种，其实就是\textbf{轨迹采样（trajectory sampling）}，采样成一条轨迹。
+也就是说，同样的做法：比如我当前现在处在大 $S$ 这个状态，假如我有 $A_1,A_2,A_3$ 三个动作可以选的话，
+那我就可以以大 $S$ 为起点，分别从这三个动作开始往后\textbf{一一采样}。
+
+\begin{center}
+\begin{tikzpicture}[>=Stealth,sn/.style={circle,draw,inner sep=1.6pt}]
+  \node[sn,label=left:{$S$}] (s) {};
+  \node[right=3.4cm of s,yshift=0.9cm]  (e1) {$\cdots\!\to\!\bar S$};
+  \node[right=3.4cm of s]               (e2) {$\cdots\!\to\!\bar S$};
+  \node[right=3.4cm of s,yshift=-0.9cm] (e3) {$\cdots\!\to\!\bar S$};
+  \draw[->] (s) to[bend left=18]  node[pos=0.22,above,font=\scriptsize]{$A_1$} (e1);
+  \draw[->] (s) --                node[pos=0.22,above,font=\scriptsize]{$A_2$} (e2);
+  \draw[->] (s) to[bend right=18] node[pos=0.22,below,font=\scriptsize]{$A_3$} (e3);
+\end{tikzpicture}
+\end{center}
+
+\begin{tcolorbox}[colback=orange!5,colframe=orange!60!black,title=\textbf{Rollout（预演算法）：用蒙特卡洛采样评估各候选动作}]
+\begin{enumerate}[leftmargin=1.6em,itemsep=2pt]
+  \item 当前状态 $S$，候选动作 $A_1,A_2,A_3,\dots$；
+  \item 对每个候选动作 $A_i$：固定先走 $A_i$，之后用某个\textbf{rollout 策略}（如蒙特卡洛、纯随机/简单策略）
+        \textbf{一直模拟到终结态 $\bar S$}（这一幕结束），得到一条完整回报；采样\textbf{很多条}，取平均，
+        作为 $Q(S,A_i)$ 的估计；
+  \item 比较 $Q(S,A_1),Q(S,A_2),Q(S,A_3),\dots$，哪个大就选哪个动作。
+\end{enumerate}
+\textbf{适用：}实时、模型可调用（可模拟）、不需要保存全部状态价值的场景；只为当前这一步服务。
+\end{tcolorbox}
+
+采样可以采到多长，其实我们自己也可以控制；但一般来讲，如果不控制的话，
+就是纯粹用\textbf{蒙特卡洛}的那种做法——其实就是走到\textbf{终结态}（也就是刚才画出来的那个终结态），
+就这一幕结束为止。然后你可以采很多条，比如说以 $A_1$ 出发采很多条，然后抽一个\textbf{平均值}；
+$A_2$ 同样如法炮制，$A_3$ 也一样。这样的话，我们最终实际上也可以求出来 $Q(S,A)$——
+具体地，$Q(S,A_1)$、$Q(S,A_2)$、$Q(S,A_3)$ 我们都可以采样采出来，然后最后比较一下哪个大、哪个好。
+
+这种方法，我们一般把它称之为这种「\textbf{轨迹采样}」；把这种\textbf{利用了蒙特卡洛采样的轨迹采样}方法，
+我们就称作 \textbf{Rollout}，也就是\textbf{预演算法}。
+
+\subsubsection*{Rollout 与 MCTS 的关系}
+
+当然，这个预演算法的话，那个比较著名的\textbf{蒙特卡洛树搜索（MCTS, Monte-Carlo Tree Search）}，
+实际上就是一种\textbf{改进过之后的预演算法}。就是说，值得提一下：这个 MCTS，
+它实际上就是对预演算法做了一些改进。如果下面我们有时间的话，我们可以看一下：
+预演算法和蒙特卡洛树搜索，它们之间到底是什么关系、这个 MCTS 它具体应该怎么做。
+不过这个过程还是稍微有一点麻烦的，我们在这就不去做过多的介绍了。
+
+\subsection{第三种实现：时序差分搜索（TD Search，Dyna-2）}
+
+那除了预演算法之外——预演算法是用\textbf{纯粹的蒙特卡洛}方法（往纵向采样），
+而前面的启发式搜索是\textbf{穷尽各种可能性、做期望更新}（往横向展开）。
+
+我们注意到，启发式搜索所采用的这种「穷尽可能性」的做法，其实跟我们\textbf{用动态规划做策略评估
+（或策略迭代、价值评估）}时采用的那种方法，实际上是有点类似的。那我们其实也可以\textbf{如法炮制}——
+把这两种方法（横向的期望/自举 与 纵向的采样）给\textbf{结合}起来。那结合起来，那不就是 \textbf{TD（时序差分）}嘛！
+
+也就是说，这里面其实也会有一个 \textbf{TD}，就是时序差分方法。我们一般就称作\textbf{时序差分搜索（TD search）}。
+这里面当然也有一个具体的算法、具体的实现：前面那两个（启发式搜索、预演算法）是\textbf{想法/思路}，
+而这个是\textbf{具体的实现}（当然也做了一些改进）。这个时序差分搜索的话，它有一个实现，就叫 \textbf{Dyna-2}。
+它叫 Dyna-2，其实就是为了跟那个 \textbf{Dyna architecture}（Dyna-Q）\textbf{对应}起来——
+所以它叫 Dyna-2。这个 Dyna-2 也是稍微有点麻烦，我们如果后续有时间的话，可以介绍一下。
+
+\begin{center}
+\begin{tikzpicture}[>=Stealth,node distance=0.35cm and 1.2cm,
+  box/.style={draw,rounded corners,minimum width=3.0cm,align=center,font=\small}]
+  \node[box,fill=blue!6] (dt) {决策时规划\\\scriptsize decision-time planning};
+  \node[box,fill=orange!6,right=of dt,yshift=1.2cm] (hs) {启发式搜索\\\scriptsize 期望更新（$p$ 已知）};
+  \node[box,fill=orange!6,right=of dt] (ro) {预演算法 rollout\\\scriptsize 蒙特卡洛采样 → MCTS};
+  \node[box,fill=orange!6,right=of dt,yshift=-1.2cm] (td) {时序差分搜索\\\scriptsize TD search → Dyna-2};
+  \draw[->] (dt)--(hs); \draw[->] (dt)--(ro); \draw[->] (dt)--(td);
+\end{tikzpicture}
+\end{center}
+
+\subsection{小结：关注当下，畅想未来}
+
+但总而言之，这个决策时规划，说白了，它的\textbf{核心思想}就是：\textbf{关注当下这个状态}，
+把它有限的资源都\textbf{聚集}在「仅仅为了下一步应该怎么做」这个问题上面，以及由此所衍生的一系列东西。
+它并不是像后台规划那样——各做各的，我后台慢慢做。
+
+而\textbf{畅想未来}的话，其实意思也很简单：它就\textbf{试验一下}（在脑海里模拟一下）。
+关于「畅想未来」具体怎么做，你可以用\textbf{启发式搜索}，也可以用\textbf{预演算法}；
+你可以\textbf{采样}，也可以\textbf{期望}，也可以\textbf{两者兼而有之}——那就是\textbf{时序差分}。
+\begin{center}
+\small
+不念过去 $+$ 关注当下 $+$ 畅想未来
+$\;\Longrightarrow\;$
+\big(\,期望（启发式搜索）\;/\;采样（rollout）\;/\;两者结合（TD search）\,\big)
+\end{center}
+
+OK，我们这一节，其实就主要介绍了一下决策时规划，把它整体的、大概的框架先列了一下。
+至于那些具体到每一个方法的上层细节——包括这个启发式搜索——我们讲得还是比较粗略的。
+而且书上呢，也没有展开去讲这一部分。当然，是有非常详细的资料来介绍启发式搜索的，
+还包括各种论文去探讨这些东西，不过那些就不在我们这本书的探讨范围之内了。OK，我们这节就到这里。
+
+\clearpage
+\section{蒙特卡洛树搜索（MCTS）}
+\begin{quote}
+\small\itshape 本节属于第八章「规划与学习」，是「决策时规划」这条线的代表性方法。
+我们先讲\textbf{预演算法（rollout）}：用蒙特卡洛控制（轨迹采样 + 大数定律）去现场估计当前状态下各动作的 $Q$ 值，从而挑出当前最该走的动作；
+再分析它的两大效率短板——\textbf{轨迹之间没有聚焦}、\textbf{对轨迹经验利用不足}；
+最后引出\textbf{蒙特卡洛树搜索（MCTS）}：它本质上仍是一个 rollout，只是在算法层面用「一棵被缓存的树 + 一个树策略」把这两个短板补上，
+并把一次内层循环人为切成\textbf{选择、扩展、模拟、回溯}四步来讲。
+\end{quote}
+
+\subsection{接着讲：规划与学习这条线}
+
+Hello，大家好，我们这一节呢，接着来讲我们的这个第八章——\textbf{规划与学习}这个问题。
+前面呢，我们是从不同的维度去看这个问题的，主要探讨的：一个是\textbf{两者结合}的问题（规划和学习怎么结合），
+另外一个是\textbf{算力聚焦}的问题。算力聚焦的话，又分两个层面：一个是「\textbf{如何做}（how）」的问题，
+另外一个是「\textbf{什么时候做}（when）」的问题。关于「什么时候做」这个问题，我们着重介绍的就是\textbf{决策时规划}（decision-time planning）。
+上一节我们详细探讨了这个\textbf{启发式搜索}，以及它是如何应用在决策时规划里、去解决我们的决策时规划问题的。
+
+然后呢，我们这一节就来看一下\textbf{预演算法（rollout）}，以及这个 \textbf{MCTS}，也就是\textbf{蒙特卡洛树搜索}——
+就这种方法，它是如何去解决我们的决策时规划问题的。
+
+决策时规划这个问题本身，其实比较简单，它的问题会比较清晰。就是说：当前状态——假如说我当前处于 $T$ 时刻，
+当前这个状态假定我处于 $S$——那我应该选择什么样的动作才合适？假定我们有 $A_1$、$A_2$、$A_3$ 三种动作的话，
+那到底哪一个更好？其实说到底，就是要从这几个动作里\textbf{挑一个，挑哪一个好}。
+一切的思路，都是由这个问题所衍生出来的。
+
+\subsection{预演算法（rollout）：走两步、试一下}
+
+预演算法翻译叫 rollout。rollout 翻译成「预演」，其实比较容易理解。我们用通俗的语言来表达的话，
+什么是 rollout？\Rollout{} 的话——\textbf{就是「走两步」、「没事走两步」}，就是你\textbf{试一下}。
+其实说白了，就是要用\textbf{采样}的方法、用\textbf{蒙特卡洛控制}——我们前段时间不是介绍过蒙特卡洛这种方法吗——
+就用蒙特卡洛控制这种方法，去解决我的这个决策时规划问题。
+
+更具体地说，你要想办法把这三个动作价值
+\[
+Q(S,A_1),\qquad Q(S,A_2),\qquad Q(S,A_3)
+\]
+分别都算出来。算出来之后，你比较一下，哪个大你就选哪个动作就好了。
+所以我们用采样的这种方法、用预演这种算法，其实目的就是要把这三个值给求出来。
+
+也就是\textbf{用轨迹采样}。你看，这是一条一条轨迹。我假定 $A_1$ 对应的这些轨迹，我先画出来两条（各种动作都画两条），
+当然这个省略号代表两条肯定不够，我们假定是 $N$ 条。把它的轨迹——这是它的一条轨迹——画出来；
+然后那个小三角，就是这条轨迹的\textbf{终结态}。理想情况下，你肯定不能截断，理想情况下我们不截断，就一直走到终结态，这就是一条完整轨迹。
+
+为什么起点那一段要用黑色画出来？就是说 $S$ 跟 $A_1$ 都是\textbf{给定}的，我已经确定好了，这是我的起始——$S$、$A_1$
+它必然要进入到另外一个状态（这是你通过观察得到的）。然后，比如说假定进入的这个状态是 $S_1$，
+在 $S_1$ 这个状态，你要再选一个动作。这个时候这个动作怎么选？就是采样的时候你怎么往下走？
+你可以\textbf{随机选}，你也可以\textbf{依据某个策略}来选——随机选本身也是一种策略。
+总而言之，我们轨迹采样，是遵循一定策略的。比如说蓝色这部分，蓝色画出来的这部分，必然是要通过某个策略来生成的。
+我们还是用 $\pi$ 来代表这个采样所遵循的策略。它跟策略是有关的。我们通常给这个策略 $\pi$ 起个名字，就叫\textbf{预演策略（rollout policy）}。这里面会有它自己的概念。
+
+\begin{center}
+\begin{tikzpicture}[>=Stealth,scale=1.0,every node/.style={font=\small}]
+  \node[draw,circle,fill=black!8,minimum size=8mm] (S) at (0,3.2) {$S$};
+  \node[font=\small] at (-3.0,2.55) {$A_1$};
+  \node[font=\small] at (0,2.55) {$A_2$};
+  \node[font=\small] at (3.0,2.55) {$A_3$};
+  \draw[->,very thick] (S) -- (-3.0,2.0);
+  \draw[->,very thick] (S) -- (0,2.0);
+  \draw[->,very thick] (S) -- (3.0,2.0);
+  \foreach \x in {-3.0, 0, 3.0}{
+    \draw[->] (\x,1.95) -- (\x-0.5,1.1);
+    \draw[->] (\x,1.95) -- (\x+0.5,1.1);
+    \node at (\x,1.5) {$\cdots$};
+    \draw[->] (\x-0.5,1.05) -- (\x-0.5,0.4);
+    \draw[->] (\x+0.5,1.05) -- (\x+0.5,0.4);
+    \node[regular polygon,regular polygon sides=3,draw,minimum size=4mm,inner sep=0] at (\x-0.5,0.15) {};
+    \node[regular polygon,regular polygon sides=3,draw,minimum size=4mm,inner sep=0] at (\x+0.5,0.15) {};
+  }
+  \node[font=\small,align=center] at (5.4,1.0) {预演策略\\$\pi$};
+  \node[font=\small,align=center] at (-5.0,0.15) {$\triangle$：终结态};
+\end{tikzpicture}
+\end{center}
+
+\subsubsection{怎么求 $Q$：用大数定律取平均}
+
+那你说刚才那个 $Q$——比如 $Q_\pi(S,A_1)$——它怎么求？我们直接求肯定求不出来。
+用采样的方法的话，那你就求一些平均值就完了。比如说有 $N$ 条样本、$N$ 条轨迹，
+那最后其实就是对 $i$ 从 $1$ 到 $N$ 求和，再除以 $N$（也就是乘以 $\frac{1}{N}$），里面的那个量就是 $G_i$：
+\[
+Q_\pi(S,A_1)\ \approx\ \frac{1}{N}\sum_{i=1}^{N} G_i .
+\]
+这里的 $G$ 就是我们前面介绍过的那个回报（收益）。其实就是把这一条轨迹上每一个时刻、选完动作之后所出来的那个 reward
+给它加起来；当然有折扣率，你把折扣也带上：
+\[
+G_i=\sum_{k=0}^{\infty}\gamma^{k}\,R^{(i)}_{k+1},
+\]
+加起来就是这个 $G_i$，我们用大 $G$ 来表达。这个其实就是\textbf{大数定律}嘛，这个没什么好说的，比较简单。
+
+\subsubsection{预演策略本身：随便给一个也行，它会自己被改进}
+
+好，我们再看一下这个预演策略本身。这个预演策略，我们到底应该怎么设置？它有什么特点？
+
+首先，它的设置——当然你那个\textbf{精心挑选}一个策略，也是比较合适的、也是可以的；但一般来讲的话，
+我们\textbf{任意给定一个}也可以。为什么随便给一个策略也可以呢？因为它会随着时间往后推移，
+你的这个预演策略（比如说 $\pi$），它\textbf{自己会被更新}的。什么意思呢？我们来看一下。
+
+假定我当前处于 $S$ 这个时刻。当我把所有的 $Q(S,A_1)$、$Q(S,A_2)$、$Q(S,A_3)$ 全部都算出来了，
+我假定都算出来了，然后我选出来了，我发现这个 $Q(S,A_3)$ 是比较大的，那 $A_3$ 被选中。
+那这就意味着什么呢？就意味着对于 $S$ 这个状态，我们其实就\textbf{改变了它的策略}，
+我们就用 $A_3$ 来表达了。我们把这一对 $(S,A_3)$ 给它纳入到 $\pi$ 里头去。
+$\pi$ 当然在最开始你给了初始值的话，$S$ 肯定也对应一个动作——可能一个动作，也可能多个动作，
+就是说可能是确定的，可能是随机的。总而言之，你用这个新选出来的动作，去\textbf{替换掉} $S$ 原来对应的动作，
+那 $\pi$ 不就改进了吗？$\pi$ 本身，根据那个\textbf{策略改进定理}，它其实就改进了。
+
+所以呢，随着时刻往后推：你每次在 $T$ 时刻改一下 $S$ 对应的动作；下一个 $T+1$ 时刻，它必然也有它的 $S$，
+而它的那个 $S$，大概率肯定是另外一个状态了。所以随着时间的推移，你这个预演策略本身，它的 performance
+是一直被 improve（改进）的。OK，这是关于预演算法（rollout）本身，我们做的一些介绍。
+
+\subsection{rollout 的效率问题与三种提速思路}
+
+好，那下面我们就来看它的问题了。它既然这么简单，那它有什么问题？当然是这个\textbf{效率}问题——
+它的采样这个效率，以及\textbf{精度}的问题。
+
+这其实跟前面有点类似——跟前面那个蒙特卡洛采样、蒙特卡洛控制的时候，其实是一样的，它面临同样的问题：
+\textbf{只要用采样的方法，它必然面临这个效率问题}。那我们看一下，它有没有什么方法可以提高一下它的效率。
+
+\begin{enumerate}[leftmargin=2.4em,label=\textbf{(\arabic*)}]
+  \item \textbf{轨迹截断。}\,刚才已经说过了，对于一条轨迹本身而言，你可以\textbf{截断}，不一定非要走到终结态。
+        你把轨迹截断，那自然那个效率就高了；但是\textbf{精度也下降了}。
+  \item \textbf{轨迹采样并行化。}\,从横向来看，我们来观察一下：不同颜色之间的轨迹（对应不同动作），它们肯定是相互独立的，没有任何问题，
+        所以我们是可以\textbf{并行化处理}的——比如可以用多线程，可以用分布式系统都可以。
+        并且即便是在相同颜色里面，这一条轨迹跟那一条轨迹之间，它也是相互独立的，没有依赖。
+        所以\textbf{轨迹生成可以完全做到并行化处理}。
+  \item \textbf{算法改进。}\,前面这两个方法，虽然在某种程度上都提高了效率，但都是\textbf{治标不治本}。
+        因为我们的状态-动作空间，依据具体问题可能千差万别，但一般情况下这个空间都会非常大。
+        你截断也好、并行也好，都没有办法从根本上解决问题。所以还是要\textbf{从算法本身去想办法}。
+\end{enumerate}
+
+从算法本身想办法的话，那就引入到我们的下一个方法，就是 \textbf{MCTS}。MCTS 就基于这个 rollout 预演算法——
+它其实就是预演算法，只是在\textbf{基础版本的预演算法}上面做了一些改进，也就是\textbf{从算法级别}去提高效率。
+下面我们就会着重讲左边这部分，左边其实就是 MCTS——\textbf{蒙特卡洛树搜索}。
+
+\subsection{从 rollout 到 MCTS：要补的两个短板}
+
+下面我们就来详细看一下，如何从预演算法过渡到 MCTS（蒙特卡洛树搜索）这个方法。
+
+我们还是说，MCTS 是为了解决它\textbf{效率不高}的问题。我们刚才说了，效率不高，一个\textbf{客观原因}就是：
+这个状态-动作空间太过巨大，我们的算力总是有限的，怎么都不够——即使通过采样的方法，那个效率也不是特别高。
+也就是说，从 \textbf{exploration（探索）}的角度来讲，那确实是没有办法，exploration 肯定是做得不够的。
+这是\textbf{系统性问题}。那我们换一个角度，从 \textbf{exploitation（利用）}的角度，看一看它有什么问题、效率上有没有一些问题。
+
+\subsubsection{短板一：轨迹之间没有聚焦（exploitation 不足）}
+
+我们来观察一下它的轨迹采样。这相当于一条一条轨迹。那这一条一条轨迹之间，我们刚才提到过，它有一个特点：
+\textbf{轨迹与轨迹之间是相互独立的}，所以可以进行并行采样。但与此同时，正因为它是独立的，又带来了另外一个问题，
+也就是带来它的 \textbf{exploitation 不足}。
+
+这个什么意思呢？它们相互独立，那就意味着这一条轨迹跟另外一条轨迹之间，是\textbf{一视同仁}的，没有优劣之分了。
+但实际上我们是知道的：就一个轨迹而言，总有一些轨迹它的 reward、它的价值、它的收益更高一点，总有一些高、总有一些低。
+也就是说，如果从\textbf{算力聚焦}的角度来讲，我们有限的算力，应该更加倾向于那些\textbf{高收益的轨迹}。
+但是预演算法没有实现这个——在预演算法面前，所有的轨迹都一视同仁了。也就是说，问题出在它\textbf{没有分别性}。
+这是它的一大问题：它效率不高的一个\textbf{主观原因}，就是\textbf{轨迹之间没有聚焦}。
+
+\subsubsection{短板二：对轨迹经验利用不足}
+
+另外一个问题就是说：即使是针对一个轨迹而言——虽然说这个轨迹是 \emph{simulated experience}（模拟经验），
+它不是 \emph{real experience}（真实经验），相对来说代价不是那么大，但它\textbf{也是有代价}的，怎么说也是一条轨迹，我们是花了一定的 cost 的。
+
+问题就出现在：我们目前 rollout 这种方法，它没有对这个 experience 进行\textbf{充分的利用}。这个怎么理解呢？
+我们刚才不是说了吗——对于这条轨迹，假如说这是第一条轨迹，我们实际上只会去计算一个 $G$，
+也就是这条轨迹对应的那个\textbf{总收益}（其实就是把 reward 相加了一下）。然后呢，我们把其它东西全部都扔掉了，
+我们只需要留下一个 $G$ 就完了。也就是说，我们这些好不容易采样出来的\textbf{中间状态}，通通都给忽略掉、扔掉了，根本没有利用。
+也就是说，它对这个经验本身——就轨迹经验本身——\textbf{利用力不足}。
+
+\begin{tcolorbox}[colback=blue!4,colframe=blue!55!black,title=\textbf{MCTS 要解决的两个问题（rollout 的两大短板）},sharp corners,boxrule=0.6pt]
+\begin{enumerate}[leftmargin=2.0em,label=\textcolor{blue!55!black}{\textbf{\arabic*.}}]
+  \item \textbf{轨迹之间没有聚焦}：轨迹相互独立、一视同仁，有限算力没有倾向于高收益轨迹。
+  \item \textbf{对轨迹经验利用不足}：每条轨迹只留一个总收益 $G$，中间状态全部丢弃。
+\end{enumerate}
+\textbf{MCTS 的初衷：}对算法做一些修正，让采样过程本身\textbf{逐渐聚焦于高收益的那些轨迹}。
+\end{tcolorbox}
+
+这个 MCTS 就是针对它的这两个缺点——这两个造成它 performance 不高的原因——下手的，就是为了解决这两个问题。
+也就是说，MCTS 它最主要的目标，就是借助对这个算法进行一些修正，从而达到：让采样过程本身\textbf{逐渐聚焦于高收益的那些轨迹}。
+这就是 MCTS 的初衷。那下面我们就来看一下，MCTS 是如何实现这个意图、如何实现这个目标的。
+
+\subsection{MCTS：本质仍是 rollout，外层循环 + 内层循环}
+
+我写一下。就是说 MCTS，它本质上还是一个 rollout，它只是对 rollout 进行了一些改进。
+
+所以我们先来看 rollout 本身这个算法。因为它比较简单，所以我们就没有把它的算法写出来，但我们可以大概看一下：
+这个时间轴的话，就是你在 $T$ 时刻、每一个 $T$ 时刻——这是 $T$ 时刻，这是 $T+1$ 时刻——这个当然要循环，
+我们把这个循环称为 \textbf{outer loop（外层循环）}。那内层循环的话就很简单了：一切都是针对这个 $T$ 时刻而言，
+搞这么一堆采样，我们都称为 \textbf{inner loop（内层循环）}。inner loop 的话，比方说我们要采样 1000 条、或者说 $N$ 条轨迹，
+那\textbf{一条轨迹就代表 inner loop 中的一次循环}。我们可以假定这个 $N$ 比如说等于 1000。也就是说，当我说「一条轨迹」的时候，指的就是「一次 inner loop」。
+
+\begin{center}
+\begin{tikzpicture}[>=Stealth,font=\small]
+  \draw[->] (-0.5,0) -- (7.5,0) node[right]{$T$ 时间轴};
+  \draw[dashed] (1,-0.2)--(1,0.2); \node[above] at (1,0.2) {$T$};
+  \draw[dashed] (4,-0.2)--(4,0.2); \node[above] at (4,0.2) {$T{+}1$};
+  \draw[decorate,decoration={brace,amplitude=5pt},thick] (4,-0.4)--(1,-0.4);
+  \node[below,align=center] at (2.5,-0.7) {outer loop\\（外层循环，沿真实时间推进）};
+  \node[align=center] at (6.0,1.0) {inner loop（$N{=}1000$）\\一次循环 $=$ 采一条轨迹};
+\end{tikzpicture}
+\end{center}
+
+那右边那张树形图，跟它对标的话是什么意思呢？这张图显然对标的是\textbf{一次 inner loop}，
+其实就是\textbf{踩一条轨迹}而已。既然只是踩一条轨迹，那为什么它要搞这么复杂——你看那张图多复杂？
+
+也就是说，它把这\textbf{一次循环分做了四步}，分别是\textbf{选择（Selection）、扩展（Expansion）、模拟（Simulation）、回溯（Backup）}。
+我分别用不同的颜色给标出来了：选择我用\textcolor{red}{红色}，expansion 用\textcolor{blue}{蓝色}，
+simulation 用\textcolor{green!55!black}{绿色}，第四步回溯（backup）用\textcolor{violet}{紫色}。
+（其实我把红色这部分累积起来，看一张图就够了，把四个步骤都写出来只是为了把它的\textbf{演化过程}写清楚。）
+
+\begin{tcolorbox}[colback=gray!4,colframe=black!55,title=\textbf{MCTS 一次内层循环的四个步骤},sharp corners,boxrule=0.6pt]
+\begin{enumerate}[leftmargin=2.0em,label=\textbf{\arabic*.}]
+  \item \textcolor{red}{\textbf{选择（Selection）}}：从根节点出发，在\textbf{树策略}的作用下，一层层下行，直到选中一个\textbf{可扩展节点}。
+  \item \textcolor{blue}{\textbf{扩展（Expansion）}}：给选中的可扩展节点补上一个（或几个）新的动作分支，树由此长出新节点。
+  \item \textcolor{green!55!black}{\textbf{模拟（Simulation / rollout）}}：从新节点对应的 $(s,a)$ 出发，按预演策略一路 rollout 到终结态，得到回报 $G$。
+  \item \textcolor{violet}{\textbf{回溯（Backup）}}：把这次得到的回报沿着树\textbf{一层不漏}地回传上去，更新沿途每个 $(s,a)$ 的访问次数 $N$ 与价值 $Q$。
+\end{enumerate}
+\end{tcolorbox}
+
+总体上来讲，要理解这个算法，我们可以把它分成两部分：一部分是跟\textbf{树}相关的（上面是一棵树），另一部分是下面的\textbf{一段预演}。
+下面相对来说比较简单，我们先把下面讲掉。
+
+\subsection{先看简单的下半部分：模拟（rollout）与回溯（backup）}
+
+下面尤其是\textbf{绿色}这部分，你看：那个实心的大圆（蓝色的）指的是一个\textbf{状态}，
+一个小小点指的是一个 \textbf{action}。我们就比如说 $S_{\text{蓝}}$ 状态，对应的这个是 $A_{\text{绿}}$。
+那也就是说：以它俩——这个状态-动作二元组——为起点，对它进行\textbf{预演策略}，这其实就是预演策略。
+它其实就跟 rollout 那边一模一样：我们这边不是有「预演策略」吗？其实就是那个过程。
+所以这个绿色部分我可以忽略，它跟 rollout 是一模一样的——其实就是说，把它对应的那个 $Q$ 给它求出来：
+采样、然后取平均、求出来，主要目标就是求这个 $(S,A)$ 所对应的那个价值到底是多少。
+
+\textbf{回溯（backup）}的话也比较简单，就是我们以前讲过的回溯的概念。回溯的话，那个小三角还是指的终结态。
+比如说它预演策略，就在很理想的状况下也没有截断，它就走到终结态。走到终结态之后呢，我可以回溯。
+但首先，这中间的——我们刚才说过——中间的这些（中间状态）全部都扔掉了，它不用了，所以它回溯也没有必要跟那个中间状态去回溯。
+所以它\textbf{直接回溯就到这个 $(S_{\text{蓝}},A_{\text{绿}})$}，就直接就到这儿。
+
+然后呢，再\textbf{沿着这棵树}——你看，沿着这棵树，每一层都不放过——一直到根这里。到这的话就更新完了。
+更新啥意思？我们假设根这个动作是 $A_1$，根这个状态是 $S$，那其实最后就是更新一下 $(S,A_1)$ 所对应的那个 $Q$。
+那就更新完了，这本次循环就结束了。所以说要理解这个算法的话，下半部分比较简单。
+
+\subsection{重头戏：上半部分的树}
+
+下面我们来看上半部分，上半部分其实就是这棵树了。关于这个树，我们有这么\textbf{几个层面}需要解释：
+
+\begin{enumerate}[leftmargin=2.4em,label=\textbf{(\arabic*)}]
+  \item \textbf{树的意图}：这个树本身的用意是什么，它为什么要搞出来一个树？
+  \item \textbf{树的生成}：树是如何形成、如何产生的？你上去看那个 selection 图，直接给出来这样一棵树，这是从哪来的？很费解。
+  \item \textbf{树策略（tree policy）}：选择这一步遵循的策略。
+\end{enumerate}
+
+\subsubsection{树的生成：靠 expansion 长出来}
+
+其实这个树的生成，其实就对应了\textbf{扩展（expansion）}这一步。在这四步当中，\textbf{只有第二步会让树产生新的节点}。
+
+假如说最初的那个状态——我们假定 inner loop 比如 $N=1$、第一次循环的时候——那这棵树肯定还没有形成呢，
+它\textbf{只有一个节点}，就是这个 $S$（这个大 $S$）。那它是如何产生（长大）的？四步当中，只有这第二步 expansion
+会把新的节点产生出来。这就是树的生成，主要就是这两个层面（意图 + 生成）。
+
+\subsubsection{树的意图：缓存一棵树，同时补上两个短板}
+
+下面我们先来看用这个树是干什么的。这个树就是为了解决前面那两个问题的：
+第一个是\textbf{轨迹之间没有聚焦}（不知道哪个好哪个坏），第二个是\textbf{对经验利用力不足}。
+
+\paragraph{先看怎么解决「利用不足」。}树的话，我们假定已经构建了一棵树，这棵树其实就是一些状态、还有一些 action。
+它实际上是要\textbf{放在内存当中}的，也就是说它会被 cache（缓存）住。
+从这个角度来讲，它就把一定的经验、一定的 $Q$ 给保留下来了。我们刚才说过：在 backup 回溯的时候，
+普通 rollout 里面那些中间节点我们都忽略、扔掉了；但是对于\textbf{树上}的节点——只要出现了这个 action，
+（注意为什么画那条更新线时不直接画到状态上，而是画到 action 上？意思就是：我们更新的是 $Q(S,A)$，而不是 $V(S)$，就这么个意思而已）——
+对于这棵树上所有的 $S$ 跟 $A$，我们都有一个内存里的记录，你可以认为就是一个 \textbf{Q-table}。
+它实际上把整棵树对应的那个 Q-value（就是那个价值）\textbf{缓存}下来了。
+
+也就是说，在这个 inner loop（一次一次的循环过程）当中，\textbf{这棵树是不动的、是累积的}。
+它通过 cache 一棵树，从而达到了——解决了\textbf{轨迹利用率不足、对经验本身利用不足}的这个问题。
+
+\paragraph{再看怎么解决「没有聚焦」。}那很简单，就是靠\textbf{树策略}。它在构建这棵树的时候，
+你看它是如何构建的：首先是先\textbf{选择}一个节点，然后呢，对这个节点进行\textbf{扩展}。
+那问题又在于：它在选择的时候——你看那红色的箭头就是它在选择一个节点——它是如何去选择这个节点的？
+
+\subsubsection{树策略：用 $\varepsilon$-贪心（或 UCB / UCT）引向高收益轨迹}
+
+先说一句：书上关于这个 selection、关于「如何选一个节点」，其实有一点写得不太对，后面再说。
+
+首先要明白：第一步 selection 的用意是干什么？其实\textbf{它没有什么特别的用意，它就是为第二步 expansion 做准备}。
+就是说你不可能上去就 expansion——树这么多节点，你说扩展谁呢？从哪给它加一个节点呢？你是不是先要挑一个节点出来给它 expansion？
+所以 selection 没有什么非常特殊的意义，它就是为 expansion 做准备的。
+
+问题就在于：我们想扩展这棵树的时候，你总要有一些\textbf{规则}——你选哪一个节点？它在 selection 的时候，
+就遵循了一个策略，我们把这个策略称作\textbf{树策略（tree policy）}。这个策略一般来讲可以是一个 \textbf{$\varepsilon$-贪心策略}
+（就我们普通的这种 $\varepsilon$-greedy 策略就可以，就是你选择价值最大的那个），或者说你用 \textbf{UCB 策略}也都是可以的。
+但总而言之，它是一个\textbf{比较简单}的策略。
+
+\begin{tcolorbox}[colback=green!4,colframe=green!45!black,title=\textbf{树策略举例：UCT（UCB applied to Trees）（补）},sharp corners,boxrule=0.6pt]
+讲师口述里树策略可用 $\varepsilon$-贪心或 UCB。把 UCB 用到树的选择上，就是经典的 \textbf{UCT}：在节点 $s$ 处沿
+\[
+a^\star=\arg\max_{a}\ \Bigl[\,\underbrace{Q(s,a)}_{\text{利用：已知价值}}\;+\;c\,\underbrace{\sqrt{\tfrac{\ln N(s)}{N(s,a)}}}_{\text{探索：访问越少越被鼓励}}\Bigr]
+\]
+下行选择动作。其中 $N(s)$ 是状态 $s$ 的总访问次数，$N(s,a)$ 是 $(s,a)$ 的访问次数，$c>0$ 控制\textbf{探索-利用的平衡}。
+第二项随 $N(s,a)$ 增大而衰减，所以访问少的分支会被「加分」鼓励去探索；高价值分支则因 $Q$ 大而被反复利用——
+这正好实现讲师说的「让采样逐渐聚焦于高收益轨迹」。回溯（backup）一步更新的也正是这里的 $N$ 与 $Q$。
+\end{tcolorbox}
+
+\textbf{$\varepsilon$-贪心在这里起的作用是什么？}一旦你用了 $\varepsilon$-贪心策略，那实际上就是说，你就有了\textbf{分别性}了：
+你会把那个你认为更高收益的节点选中。也就是说，红色这条轨迹，如果是在 $\varepsilon$-贪心这种树策略的引导下，
+你选中了一个节点，那也就是说，你的这次（至少本次这个轨迹）从根到这里，它实际上是 \textbf{focus 在那个较高收益}的轨迹上。
+当然，$\varepsilon$-贪心策略它也不一定选中的都是贪心的，它还有那一部分 $\varepsilon$ 是随机探索的。
+但是从概率上来讲，它肯定会逐渐地——你只要用这种策略——把这个采样过程\textbf{引向高收益率的轨迹}上面。
+
+\subsubsection{选「可扩展节点」，而非「叶子节点」（书上的小错误）}
+
+另外一个问题就是：你凭啥到这就停了？回到刚才那个问题——书上写的是「你选中哪一类节点」，
+书上写的是\textbf{叶子节点（leaf node）}，但这跟它画出来的图实际上是\textbf{有出入}的：它画出来的那个节点，明显\textbf{不是叶子节点}。
+
+所以正确的表述应该是：对于这个 selection 过程，\textbf{从根节点出发，在树策略的作用下，选择到一个「可扩展节点」（expandable node）}。
+什么叫可扩展节点？意思就是说它还\textbf{可以再扩展}，就这么个直白的意思。
+
+我举个例子。比如说一个状态 $S_1$，假如我们现在假定：$S_1$ 状态下可以有 $A_1$、$A_2$、$A_3$ 三种动作可以选择。
+这个时候，如果 $S_1$ 在这棵树上，而且它的所有动作都已经体现在树上了——比如这是 $A_1$ 带来的分支、这是 $A_2$ 带来的、这是 $A_3$ 这个动作带来的——
+如果是这种图形结构，那 $S_1$ 这个节点一定是一个 \textbf{non-expandable node（非可扩展节点）}，因为它的所有动作都已经在树上了，你没有空间了。
+反过来，比如说我去掉一个（树上只画了 $A_1$、$A_2$，还没有 $A_3$），那这个时候我就可以说：$S_1$ 所对应的这个节点是一个\textbf{可扩展节点}。
+因为 $A_1$、$A_2$ 虽然都已经在图上、已经被前面那些 inner loop 选中过了，但无论怎样，这个时候我还有扩展的空间，可以把 $A_3$ 给引入进来——这就叫可扩展节点。
+
+当然，如果你表述为「选叶子节点」也可以——叶子节点只要它本身不是一个\textbf{终结态}的节点，那你总是可以扩展的。
+对于这个地方，就这点补充：书上其实有一个小错误，如果你只看图、对照它的文字，是理解不了的——它写的有问题。
+只要它画出来的不是一个叶子节点，那它就是一个可扩展节点。所以这个时候，我们应该把它的目标说清楚：
+\textbf{selection 的目标就是选出来一个可扩展节点}。把这理解了，下面其实就理所当然了。
+
+\subsection{把四步串起来：一次内层循环的完整走法}
+
+那你把红色这部分、红色这个节点——它被选中作为可扩展节点——那好嘛，\textbf{下一步你就直接把它扩展（expansion）就完了}：
+你选一个其它的 action，假如这个分支是 $A_1$，那它还有 $A_2$、$A_3$ 都可以选，这个时候你可以给它补全——补成两条也可以，补一条也可以，都无所谓。
+那它就会走到蓝色这个状态上面。
+
+那下一步其实就更简单了，就是 \textbf{simulation}，其实就是 rollout，它这个过程其实就是\textbf{标准的 rollout}（预演采样）。
+蓝色它也是一个状态嘛，其实它下面你也可以做好几个、做好几种：这个绿色部分你可以做 $A_1$，也可以做 $A_2$，无所谓，你两个都可以做，
+这取决于你具体的实现。但无论怎样，它就是这样：\textbf{从开始选择（红色）沿着树下行，然后扩展（蓝色），然后 rollout（绿色）}，
+然后这就走完了，这次内层循环其实就结束了。
+
+\textbf{最后就是更新（backup）。}注意：rollout 那一段（绿色）我们说它就是一个 $G$，它没有什么特别的更新；
+真正要更新的，是要沿着\textbf{树上}这些节点——你要一个不漏地、一层一层地（它肯定是一层一层的）往上回溯。
+就是说，树的每一层实际上对应的就是「下一步」——是它\textbf{想象当中}的下一步。
+比如说现在是 $T$ 时刻，那它想象的这一层就是它想象当中的 $T+1$ 时刻——\textbf{不是真实的 $T+1$}，
+而是它自己在脑子当中、推演的时候的 $T+1$、$T+2$、$T+3$\,$\cdots$，一直到那个最终时刻、那个终结态，就结束了。
+
+\subsection{小结}
+
+这就是最基本的蒙特卡洛树搜索（MCTS）的一个思路。其实呢，为了讲解的方便、表达的方便，
+我们是\textbf{硬性地}把它这一次 inner loop 切成了四步。其实它这四步，说白了\textbf{就完全是一步}——其实就一步而已，
+只不过把它提取出来分成四步，会更易于讲解。但也正因为把它切成四步了，反倒是给理解增加了困难，尤其是你初步理解的时候，会给你增加困难。
+
+\begin{tcolorbox}[colback=violet!4,colframe=violet!55!black,title=\textbf{一句话总结：MCTS 用「树」干了两件事},sharp corners,boxrule=0.6pt]
+\begin{itemize}[leftmargin=1.4em]
+  \item \textbf{缓存一棵树（Q-table）}\,$\Rightarrow$\,把中间状态-动作的价值留下来反复回溯更新，解决「对经验利用不足」。
+  \item \textbf{用树策略（$\varepsilon$-贪心 / UCB / UCT）下行选择}\,$\Rightarrow$\,让采样逐渐偏向高收益分支，解决「轨迹之间没有聚焦」，并在探索与利用之间取得平衡。
+\end{itemize}
+本质上 MCTS 仍是 rollout，只是在算法层面做了这两点改进，从而提高了轨迹的利用率与采样效率。
+\end{tcolorbox}
+
+OK，所以呢，关于这个 MCTS，我们这就讲到这。这节讲得稍微比以前都要絮叨一些，但是我个人认为，
+还是把这个意思表达清楚了。大家有什么问题的话，我们可以线下交流。OK，这节就到这里。
+
+\end{document}

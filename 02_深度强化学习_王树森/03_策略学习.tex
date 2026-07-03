@@ -1,0 +1,362 @@
+% !TEX program = xelatex
+\documentclass[11pt]{ctexart}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{geometry}
+\geometry{a4paper,margin=2.4cm}
+\usepackage{enumitem}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,shapes.geometric,shapes.symbols}
+\usepackage[most]{tcolorbox}
+
+\newcommand{\E}{\mathbb{E}}
+\renewcommand{\S}{\mathcal{S}}
+\newcommand{\A}{\mathcal{A}}
+\newcommand{\R}{\mathcal{R}}
+\newcommand{\T}{\boldsymbol{\theta}}
+
+\title{\textbf{深度强化学习基础（3/5）——策略学习}}
+\author{整理自 王树森《深度强化学习基础》系列}
+\date{}
+
+\begin{document}
+\maketitle
+
+\begin{quote}
+\small\itshape 这节课我们学习基于策略的强化学习（Policy-Based Reinforcement Learning），也就是策略学习。
+我们要用一个神经网络去近似策略函数，这个神经网络叫做策略网络（Policy Network），它可以用来控制 agent 运动。
+想要训练这个神经网络，就要用到策略梯度（Policy Gradient）算法——策略梯度算法是这节课的重点。
+这节课的主要内容就是：推导策略梯度、计算策略梯度，并用它来更新策略网络的参数。
+\end{quote}
+
+\section{策略函数 $\pi(a\mid s)$ 的回顾}
+
+我们先回顾一下策略函数（Policy Function），然后看看怎么用神经网络来近似策略函数。
+
+前面我们已经学过策略函数了。策略函数记作 $\pi(a\mid s)$，它是一个\textbf{概率密度函数}（probability density function，PDF）。
+我们可以用它来自动控制 agent 运动。策略函数的\textbf{输入是当前状态 $s$}，它的\textbf{输出是一个概率分布}——
+给每一个动作 $a$ 一个概率值。
+
+我们举一个超级马力（超级玛丽）的例子。把当前状态 $s$ 作为输入，$\pi$ 函数会输出三个概率值，每一个动作对应一个概率值。
+比如向左这个动作的概率值是 $0.2$，向右是 $0.1$，向上的概率是 $0.7$：
+\[
+\pi(\text{left}\mid s)=0.2,\qquad
+\pi(\text{right}\mid s)=0.1,\qquad
+\pi(\text{up}\mid s)=0.7.
+\]
+在这个例子里面，$\pi$ 函数的输入是状态 $s$，输出是一个三维向量，每一个元素是一个动作的概率。
+
+有了这三个概率值，agent 就会做一次\textbf{随机抽样}，得到动作 $A$。向左、向右、向上这三个动作都有可能被抽到，
+但是向上被抽到的概率最大，是 $0.7$。随机抽样得到了动作 $A$ 之后，agent 就做 $A$ 这个动作就好了。
+
+只要有了一个好的策略函数 $\pi$，我们就可以用 $\pi$ 来自动控制 agent 去运动。但问题是：\textbf{我们怎么样才能得到这样一个策略函数呢？}
+
+假如一个游戏只有 5 个状态、10 个动作，那很好办——我们画一张 $5\times 10$ 的表，表里面每一格对应一个概率，
+我们通过玩游戏把这 50 个概率值算出来就好了。但是超级玛丽这样的游戏有\textbf{无数个状态}，
+根本不可能把每一个状态和每一个动作对应的概率记在一张表里。想要 agent 自动玩超级玛丽这样的游戏，
+我没有办法直接算策略函数。
+
+\section{策略网络 $\pi(a\mid s;\T)$}
+
+所以我们得做\textbf{函数近似}：学出来一个函数来近似策略函数。函数近似的方法多种多样，可以用线性函数，
+可以用 kernel（核）函数，也可以用神经网络。如果用神经网络的话，我们就把这个神经网络称为\textbf{策略网络}（Policy Network），
+把它记为
+\[
+\pi(a\mid s;\T).
+\]
+这里的 $\T$ 是神经网络的参数。一开始 $\T$ 是随机初始化的，然后我们通过学习来改进 $\T$。
+
+如果是超级玛丽这个问题，我们可以把策略网络设计成这个样子：输入是状态 $s$，也就是当前屏幕上显示的画面，
+也可以是最近几帧的画面；然后是一个或者几个\textbf{卷积层}（Conv），把画面变成特征向量；
+然后\textbf{全连接层}（Dense）把特征向量映射到一个三维向量，由于有三个动作，所以这里的维度是 3；
+随后要用 \textbf{softmax 激活函数}，这样的输出才是一个概率分布。
+
+\begin{center}
+\begin{tikzpicture}[node distance=0.55cm and 1.0cm,>=Stealth,font=\small]
+  \node[draw,rounded corners,minimum height=1.1cm,minimum width=1.6cm,fill=blue!4] (s) {state $s_t$};
+  \node[draw,rounded corners,right=of s,minimum height=1.1cm,fill=green!12] (conv) {Conv};
+  \node[draw,rounded corners,right=of conv,minimum height=1.1cm,fill=green!12] (dense) {Dense};
+  \node[draw,rounded corners,right=of dense,minimum height=1.1cm,fill=red!12] (soft) {Softmax};
+  \node[right=of soft,align=left] (out)
+    {``left'',\ \ 0.2\\[2pt] ``right'',\ 0.1\\[2pt] ``up'',\ \ 0.7};
+  \draw[->] (s) -- (conv);
+  \draw[->] (conv) -- node[above]{feature} (dense);
+  \draw[->] (dense) -- (soft);
+  \draw[->] (soft) -- (out);
+\end{tikzpicture}
+\end{center}
+
+输出的是一个三维向量，每一个元素对应一个动作，里面的值都是动作的概率。比如第一个值等于 $0.2$，
+意思是向左的概率是 $0.2$；第二个值是 $0.1$，对应向右的动作；第三个值是 $0.7$，对应向上的动作。
+
+由于策略函数 $\pi$ 是一个概率密度函数，所以 $\pi$ 必须满足这个性质：对于所有可能的动作 $a$（比如左、右、上），
+把 $\pi$ 函数的输出全都加起来，必须要等于 1：
+\[
+\sum_{a\in\A}\pi(a\mid s;\T)=1,\qquad \A=\{\text{``left''},\ \text{``right''},\ \text{``up''}\}.
+\]
+这个例子里面，$0.2+0.1+0.7$ 就等于 1。这个是概率密度函数的性质。\textbf{这就是为啥一定要在这里放一个 softmax 激活函数}——
+softmax 可以让输出的都是正数，而且加和等于 1。
+
+\section{状态价值函数的回顾与近似}
+
+我们来回顾一下状态价值函数（State-Value Function），并且对它做函数近似。
+
+首先回顾一下\textbf{折扣回报}（Discounted Return）$U_t$，它的定义是从 $t$ 时刻开始，未来所有奖励 $R$ 的加权求和：
+\[
+U_t = R_t + \gamma\cdot R_{t+1} + \gamma^2\cdot R_{t+2} + \gamma^3\cdot R_{t+3} + \cdots
+\]
+在 $t$ 时刻，未来的奖励 $R$ 还没有观测到，它们都是\textbf{随机变量}，所以用大写字母表示。
+每一个奖励 $R$ 的随机性都来自于前一时刻的动作 $A$ 和状态 $S$：动作的随机性来自于策略函数 $\pi$，
+状态的随机性来自于状态转移函数 $p$。由于 $U_t$ 是所有奖励的加和，所以 $U_t$ 的随机性来自于未来所有的动作和状态。
+
+\textbf{动作价值函数}（Action-Value Function）$Q_\pi$ 是 $U_t$ 的条件期望：
+\[
+Q_\pi(s_t,a_t)=\E\!\left[\,U_t \mid S_t=s_t,\ A_t=a_t\,\right].
+\]
+这个期望把 $t+1$ 时刻以后的动作 $A$ 和状态 $S$ 都消掉了，所以 $Q_\pi$ 只依赖于当前时刻的状态 $s_t$ 和动作 $a_t$。
+$Q_\pi$ 还依赖于策略函数 $\pi$——用不同的 $\pi$ 得到的 $Q_\pi$ 就不一样。$Q_\pi$ 可以评价在状态 $s_t$ 的情况下做出动作 $a_t$ 的好坏程度。
+
+下一个概念是\textbf{状态价值函数}（State-Value Function）$V_\pi$。$V_\pi$ 是 $Q_\pi$ 的期望，把 $Q_\pi$ 中的动作 $A$ 给积掉：
+\[
+V_\pi(s_t)=\E_{A}\!\left[\,Q_\pi(s_t,A)\,\right],\qquad A\sim\pi(\cdot\mid s_t).
+\]
+这里的动作 $A$ 被当成随机变量，它的概率密度函数是 $\pi$，这样就把动作 $A$ 给消掉了。
+这样一来，$V_\pi$ 就只跟策略函数 $\pi$ 和当前状态 $s$ 有关了。
+
+给定策略函数 $\pi$，$V_\pi$ 可以评价当前状态的好坏：$V_\pi$ 越大，说明当前的胜算越大。
+反过来，给定状态 $s$，$V_\pi$ 也可以评价策略 $\pi$ 的好坏：如果 $\pi$ 很好，$V_\pi$ 就会比较大，说明胜算大；
+反之如果 $\pi$ 不好，$V_\pi$ 就会比较小，说明胜算小。
+
+如果 $A$ 是离散变量，比如向左、向右、向上这样的动作，那么 $Q_\pi$ 的期望就可以这样展开——
+对于所有动作 $a$，把 $Q_\pi$ 与概率密度函数 $\pi$ 的内积做连加，这样 $A$ 就被消掉了：
+\[
+V_\pi(s_t)=\sum_{a}\pi(a\mid s_t)\cdot Q_\pi(s_t,a).
+\]
+假如 $A$ 是个连续变量，比如从 0 到 1 之间所有的实数，这样的话就要用\textbf{积分}来代替连加。
+
+\section{基于策略的强化学习：目标函数与梯度上升}
+
+下面讲基于策略的强化学习（Policy-Based Reinforcement Learning），可以翻译成策略学习。
+
+刚才我们得到了状态价值函数 $V_\pi$，现在我们来\textbf{用神经网络近似 $V_\pi$}。刚才我们已经用了神经网络来近似策略函数 $\pi$，
+我们把 $V_\pi$ 中的策略函数 $\pi$ 替换成了策略网络 $\pi(a\mid s;\T)$，于是 $V_\pi$ 就变成了 $V(s;\T)$：
+\[
+V(s;\T)=\sum_{a}\pi(a\mid s;\T)\cdot Q_\pi(s,a).
+\]
+这里的 $\T$ 是神经网络中的参数。
+
+现在我要讲\textbf{策略学习的主要思想}。我们刚才用了策略网络来近似策略函数，这样一来，状态价值函数就可以近似写成 $V(s;\T)$。
+$V$ 可以评价状态 $s$ 和策略网络的好坏：给定状态 $s$，策略网络越好，那么 $V$ 的值就越大。
+那么怎么样让策略网络变得越来越好呢？我们可以\textbf{改进模型参数 $\T$}，让 $V(s;\T)$ 变大。
+
+基于这个想法，我们就可以把\textbf{目标函数}定义为 $V(S;\T)$ 的期望，记作 $J(\T)$：
+\[
+J(\T)=\E_{S}\!\left[\,V(S;\T)\,\right].
+\]
+这个期望是关于状态 $S$ 求的，这里把状态 $S$ 作为一个随机变量，用期望给去掉，这样一来变量就只剩下 $\T$ 了。
+目标函数 $J(\T)$ 就是对策略网络的评价：策略网络越好，$J(\T)$ 就越大。
+所以策略学习（Policy-Based Learning）的目标就是：\textbf{改进 $\T$，使得 $J(\T)$ 越大越好}。
+
+怎么样改进 $\T$ 呢？我们要用到\textbf{策略梯度上升}（Policy Gradient Ascent）。让 agent 玩游戏，
+每一步都会观测到一个不同的状态 $s$，这个 $s$ 就相当于是从状态的概率分布中随机抽样出来的。
+观测到状态 $s$ 之后，把 $V(s;\T)$ 关于 $\T$ 求导，得到一个梯度，然后用梯度上升来更新 $\T$：
+\[
+\T \leftarrow \T + \beta\cdot\frac{\partial V(s;\T)}{\partial \T},
+\]
+这里的 $\beta$ 是学习率。
+
+其实这就像是\textbf{随机梯度上升}。我们算的不是真正的梯度——真正的梯度是目标函数 $J(\T)$ 关于 $\T$ 的导数；
+这里我们算的是 $V$ 关于 $\T$ 的导数，其实就是一个随机梯度，随机性来源于状态 $S$。
+为什么要用梯度上升呢？因为我们想让目标函数 $J(\T)$ 变得越来越大。这里 $V$ 关于 $\T$ 的导数就被叫做\textbf{策略梯度}（Policy Gradient）。
+
+\section{策略梯度的推导：两种等价形式}
+
+我接下来要讲具体怎么算策略梯度。想要学习策略网络，需要用到策略梯度算法；策略梯度是 $V$ 函数对神经网络参数 $\T$ 的导数。
+接下来我要讲怎么样求导、怎么样近似计算策略梯度。
+
+刚才我们定义了 $V(s;\T)$，它是对状态价值函数的近似，这里的 $\pi(a\mid s;\T)$ 是策略网络，$\T$ 是神经网络的参数。
+策略梯度就是 $V$ 对 $\T$ 的导数。下面我要做数学推导，把导数算出来。
+
+根据定义，$V$ 就是这个连加，所以 $V$ 对 $\T$ 求导，就是这个连加对 $\T$ 求导。我们可以把\textbf{求导运算推到连加里面去}，
+这样一来，连加的导数就成了导数的连加。为了简化推导，我假设 $Q_\pi$ 不依赖于 $\T$，
+这样就可以把 $Q_\pi$ 当作一个常数，从求导运算里面给提取出来，放到导数的外面。于是我们就得到了等式右边——
+把 $\pi$ 关于 $\T$ 求导，再乘以 $Q_\pi$，然后做连加：
+\begin{align}
+\frac{\partial V(s;\T)}{\partial \T}
+&= \frac{\partial \sum_{a}\pi(a\mid s;\T)\cdot Q_\pi(s,a)}{\partial \T} \notag\\
+&= \sum_{a}\frac{\partial \pi(a\mid s;\T)}{\partial \T}\cdot Q_\pi(s,a). \label{eq:form1}
+\end{align}
+
+这里我做了个假设——\textbf{$Q_\pi$ 不依赖于 $\T$}。这个假设其实不太对，因为 $Q_\pi$ 跟 $\pi$ 有关，而 $\T$ 是 $\pi$ 的参数，
+所以 $Q_\pi$ 跟 $\T$ 还是有关的。这个推导并不严谨，我做这个简化，只是为了让你们容易理解。
+这样我就得到了这个策略梯度的公式：策略梯度等于函数 $\pi$ 关于 $\T$ 求导、乘以 $Q_\pi$、然后关于 $a$ 做连加。
+如果动作 $a$ 是离散的，直接用这个公式就能把策略梯度给算出来。
+
+然而实际应用的时候，通常不会用这个公式来算策略梯度，实际用的通常都是这个策略梯度的\textbf{蒙特卡洛近似}。
+我接下来推导，就是为了做近似。
+
+$\pi$ 关于 $\T$ 的导数，可以写成 $\pi$ 乘以 $\log\pi$ 关于 $\T$ 的导数：
+\[
+\frac{\partial \pi(a\mid s;\T)}{\partial \T}
+= \pi(a\mid s;\T)\cdot\frac{\partial \log \pi(a\mid s;\T)}{\partial \T}.
+\]
+这一步是怎么来的呢？从上往下不太好推，但是从下往上的验证会很容易。我们来验证一下，用一下链式法则和 $\log$ 函数的性质。
+$\log\pi(\T)$ 关于 $\T$ 求导，可以写成 $\dfrac{1}{\pi(\T)}$ 再乘以 $\pi(\T)$ 关于 $\T$ 的导数：
+\[
+\frac{\partial \log[\pi(\T)]}{\partial \T}
+= \frac{1}{\pi(\T)}\cdot\frac{\partial \pi(\T)}{\partial \T}.
+\]
+这个 $\dfrac{1}{\pi(\T)}$ 是怎么来的呢？这是 $\log$ 函数的性质——你拿 $\log x$ 关于 $x$ 求导，就会得到 $\dfrac{1}{x}$。
+拿 $\pi(\T)$ 乘以这个导数，把导数展开，就得到了 $\pi(\T)\cdot\dfrac{1}{\pi(\T)}\cdot\dfrac{\partial\pi(\T)}{\partial\T}$，
+其中 $\pi(\T)$ 和 $\dfrac{1}{\pi(\T)}$ 可以抵消，只剩下 $\pi$ 关于 $\T$ 的导数。
+这样我就证明了 $\pi(\T)\cdot\dfrac{\partial\log\pi}{\partial\T}$ 等于 $\pi(\T)$ 关于 $\T$ 的导数。
+我已经完成了从下往上的推导，证明了这两项相等，所以等式成立。
+
+把这一步代回 \eqref{eq:form1}，最后这个等式比较容易理解：$\pi$ 是个概率密度函数，
+$\pi$ 乘以括号里的这一项、再关于动作 $a$ 做连加，就等于对括号里的这一项求\textbf{期望}——
+求期望的时候把 $A$ 当成随机变量，$\pi$ 是动作 $A$ 的概率密度函数：
+\begin{align}
+\frac{\partial V(s;\T)}{\partial \T}
+&= \sum_{a}\frac{\partial \pi(a\mid s;\T)}{\partial \T}\cdot Q_\pi(s,a) \notag\\
+&= \sum_{a}\pi(a\mid s;\T)\cdot\frac{\partial \log \pi(a\mid s;\T)}{\partial \T}\cdot Q_\pi(s,a) \notag\\
+&= \E_{A}\!\left[\,\frac{\partial \log \pi(A\mid s;\T)}{\partial \T}\cdot Q_\pi(s,A)\,\right]. \label{eq:form2}
+\end{align}
+
+前面我说了，我这种推导过于简化了，其实是\textbf{不严谨}的。这个推导只是为了帮助大家理解策略梯度是怎么来的。
+实际上还有一项，要把 $Q_\pi$ 也关于 $\T$ 求导。不过你不用太在意这个细节——即使把 $Q_\pi$ 对于 $\T$ 的导数也考虑进去，
+得到的最终结果也是一样的。如果你只是实际上用一下策略梯度算法，你就这么理解算法推导就可以了。
+
+这样我们已经推导出了\textbf{策略梯度的两种等价形式}：
+\begin{itemize}[leftmargin=2em]
+  \item \textbf{第一种（Form 1）}：$\pi$ 关于 $\T$ 的导数，乘以 $Q_\pi$，再做连加，见式 \eqref{eq:form1}。
+  \item \textbf{第二种（Form 2）}：$\log\pi$ 关于 $\T$ 的导数，乘以 $Q_\pi$，再关于随机变量 $A$ 求期望，见式 \eqref{eq:form2}。
+\end{itemize}
+这两种形式是等价的。
+
+\section{计算策略梯度：离散动作（Form 1）}
+
+有了前面两个公式，我们就可以实际计算策略梯度了。如果动作是\textbf{离散}的，比如动作是向左、向右、向上，
+我们就可以用第一种公式——$\pi$ 关于 $\T$ 的导数，乘以 $Q_\pi$，再做连加。
+
+具体怎么计算策略梯度呢？把连加里面的东西——$\pi$ 关于 $\T$ 的导数乘以 $Q_\pi$——记作函数 $\mathbf{f}(a,\T)$：
+\[
+\mathbf{f}(a,\T)=\frac{\partial \pi(a\mid s;\T)}{\partial \T}\cdot Q_\pi(s,a),\qquad \text{对每一个 } a\in\A.
+\]
+对于每一个动作 $a$，比如向左、向右、向上，都把 $\mathbf{f}(a,\T)$ 的值计算出来就好了。
+根据上面的公式，策略梯度就是把这些 $\mathbf{f}(a,\T)$ 全都加起来：
+\[
+\frac{\partial V(s;\T)}{\partial \T}
+=\mathbf{f}(\text{``left''},\T)+\mathbf{f}(\text{``right''},\T)+\mathbf{f}(\text{``up''},\T).
+\]
+对于离散的动作，用这个公式没有问题——我们可以把所有的动作 $a$ 都枚举出来，比如向左、向右、向上，
+然后计算 $\mathbf{f}(a,\T)$ 的函数值，再把它们都加起来就可以了。
+
+可是这个方法\textbf{不适用于连续的动作}。假如动作是 0 到 1 之间所有的实数，那么就有无穷多个动作，
+我们不可能枚举出每一个这样的动作。
+
+\section{计算策略梯度：连续动作与蒙特卡洛近似（Form 2）}
+
+对于\textbf{连续}的动作，比如动作空间 $\A=[0,1]$ 是 0 到 1 之间所有的实数，我们可以用策略梯度的第二种公式——
+$\log\pi$ 关于 $\T$ 的导数，乘以 $Q_\pi$，再关于随机变量 $A$ 求期望。$A$ 是连续变量，所以想要直接求这个期望，
+就需要做\textbf{定积分}。但是积分是做不到的，因为 $\pi$ 函数是个神经网络，非常复杂，我们没有办法直接用数学公式
+把这个复杂的积分给算出来。所以我们只好做\textbf{蒙特卡洛近似}，把这个期望给近似算出来。
+
+蒙特卡洛近似是这么做的。第一步，\textbf{随机抽样得到一个动作 $\hat{a}$}，抽样是根据概率密度函数 $\pi(\cdot\mid s;\T)$ 来抽的。
+比如从 $[0,1]$ 这个集合里抽样，我碰巧得到 $0.2$，就用 $0.2$ 作为动作 $\hat{a}$。
+
+第二步，我们看一下这个公式：期望括号里面的是 $\log\pi$ 关于 $\T$ 的导数乘以 $Q_\pi$。
+我们把期望括号里面的这一项记为 $\mathbf{g}(\hat{a},\T)$：
+\[
+\mathbf{g}(\hat{a},\T)=\frac{\partial \log \pi(\hat{a}\mid s;\T)}{\partial \T}\cdot Q_\pi(s,\hat{a}).
+\]
+这里的 $\hat{a}$ 是一个确定的动作，比如 $\hat{a}=0.2$。有了 $\hat{a}$，直接算一下 $\mathbf{g}(\hat{a},\T)$ 的值就好了。
+
+根据函数 $\mathbf{g}$ 的定义，很显然 $\mathbf{g}(A,\T)$ 关于 $A$ 求期望就等于策略梯度。
+由于 $\hat{a}$ 是根据概率密度函数 $\pi$ 随机抽出来的，所以 $\mathbf{g}(\hat{a},\T)$ 是策略梯度的一个\textbf{无偏估计}。
+由于 $\mathbf{g}(\hat{a},\T)$ 是策略梯度的无偏估计，所以可以用 $\mathbf{g}(\hat{a},\T)$ 来\textbf{近似策略梯度}，
+这就叫做蒙特卡洛近似——蒙特卡洛就是抽一个或者很多个随机样本，用随机样本来近似期望。
+更新模型参数 $\T$ 的时候，用 $\mathbf{g}(\hat{a},\T)$ 来作为近似的梯度就可以了，不用计算出精确的策略梯度——
+即使你想算精确的梯度，你也算不出来。
+
+其实这种方法对于\textbf{离散的动作}也是适用的。比如从向左、向右、向上这三个动作中做随机抽样，
+要是碰巧抽到了向左这个动作，那就让 $\hat{a}$ 等于向左，然后算 $\mathbf{g}(\hat{a},\T)$ 的函数值，用它来近似策略梯度。
+
+\section{策略梯度算法的完整流程}
+
+我们已经推导出了策略梯度，并且知道怎么样用策略梯度来学习策略网络。下面我来总结一下策略梯度算法。
+每一轮迭代都做下面这六步：
+
+\begin{tcolorbox}[colback=blue!3,colframe=blue!50!black,title=\textbf{策略梯度算法（一轮迭代）},breakable]
+\begin{enumerate}[leftmargin=2em,itemsep=4pt]
+  \item 在第 $t$ 个时间点\textbf{观测到状态 $s_t$}。
+  \item 把策略网络 $\pi$ 作为概率密度函数，用它\textbf{随机抽样得到一个动作}
+        $a_t\sim\pi(\cdot\mid s_t;\T_t)$，比如说 $a_t$ 是向左的动作。
+  \item \textbf{计算价值函数 $Q_\pi$ 的值}，$q_t\approx Q_\pi(s_t,a_t)$（某种估计），把结果记作小 $q_t$。
+  \item \textbf{对策略网络 $\pi$ 求导}，算出 $\log\pi$ 关于参数 $\T$ 的导数：
+        \[
+        \mathbf{d}_{\T,t}=\frac{\partial \log \pi(a_t\mid s_t;\T)}{\partial \T}\Big|_{\T=\T_t}.
+        \]
+        得到的结果 $\mathbf{d}_{\T,t}$ 是向量、矩阵或者是张量，它的大小跟 $\T$ 是一样的——如果 $\T$ 是 $1000\times1000$ 的矩阵，
+        那么 $\mathbf{d}_{\T,t}$ 也是 $1000\times1000$ 的矩阵。TensorFlow 和 PyTorch 这些系统都支持自动求梯度：
+        你告诉系统 $a_t$、$s_t$ 还有当前参数 $\T_t$，系统可以自动求出来梯度 $\mathbf{d}_{\T,t}$。
+  \item \textbf{近似地算策略梯度}。之前我们已经推导过，怎么样用一个随机样本 $a$ 来算策略梯度的蒙特卡洛近似。
+        定义
+        \[
+        \mathbf{g}(a_t,\T_t)=q_t\cdot\mathbf{d}_{\T,t}.
+        \]
+        由于 $a_t$ 是根据 $\pi$ 随机抽样得到的样本，$\mathbf{g}(a_t,\T_t)$ 就是策略梯度的蒙特卡洛近似。
+  \item 有了近似的策略梯度，就可以用它来\textbf{更新策略网络的参数 $\T$} 了：
+        \[
+        \T_{t+1}=\T_t+\beta\cdot\mathbf{g}(a_t,\T_t).
+        \]
+        旧的参数 $\T_t$ 加上 $\beta$ 乘以梯度 $\mathbf{g}$，就得到了新的参数 $\T_{t+1}$。
+        这是一步\textbf{梯度上升}，目的是让价值函数 $V$ 变大。
+\end{enumerate}
+\end{tcolorbox}
+
+这就是策略梯度算法，每一轮迭代都做这六步。
+
+\section{如何近似动作价值函数 $Q_\pi$}
+
+算法里还有个没解决的问题：动作价值函数 $Q_\pi$ 是什么呢？我们并不知道 $Q_\pi$，所以没有办法算这个函数值小 $q_t$。
+我们该怎样近似计算这个函数值小 $q_t$ 呢？有两个办法近似小 $q_t$。
+
+\subsection*{办法一：REINFORCE 算法}
+
+第一个办法叫做 REINFORCE 算法，算法是这样的。用策略网络 $\pi$ 来控制 agent 运动，从一开始一直玩到游戏结束，
+把整个游戏的\textbf{轨迹}都记录下来：
+\[
+s_1,a_1,r_1,\ \ s_2,a_2,r_2,\ \ \cdots,\ \ s_T,a_T,r_T.
+\]
+观测到了所有的奖励 $r$，我们就可以算出来回报 $u_t$，用这个公式：$u_t$ 是从 $t$ 时刻起所有奖励 $r$ 的加权求和，
+\[
+u_t=\sum_{k=t}^{T}\gamma^{\,k-t}\,r_k,\qquad \text{对所有 } t.
+\]
+由于价值函数 $Q_\pi(s_t,a_t)$ 是大 $U_t$ 的期望，$Q_\pi(s_t,a_t)=\E[U_t]$，我们可以用大 $U_t$ 的观测值小 $u_t$ 来近似 $Q_\pi$。
+所以 REINFORCE 算法就是用观测到的小 $u_t$ 来代替 $Q_\pi$ 函数，即 $q_t=u_t$。
+REINFORCE 算法需要\textbf{玩完一局游戏}，观测到所有的奖励，然后才能更新策略网络。
+
+\subsection*{办法二：actor-critic 方法}
+
+计算价值函数 $Q_\pi$ 的另一种办法就是：用一个\textbf{神经网络}来做函数近似。原本我们已经用神经网络近似了策略函数 $\pi$，
+现在拿\textbf{另一个神经网络}来近似价值函数 $Q_\pi$，这样就有了两个神经网络——一个被称为 \textbf{actor}（演员），
+一个被称为 \textbf{critic}（评委）。这样就有了 actor-critic 方法。我下节课来讲 actor-critic 方法。
+
+\section{本节小结}
+
+总结一下这节课的内容。这节课讲了基于策略的方法（policy-based method），也就是策略学习。
+
+我们希望得到一个策略函数 $\pi$，然后用 $\pi$ 自动控制 agent 运动：每当 agent 观测到状态 $s_t$，
+agent 就用 $\pi$ 函数算出来一个概率分布，然后随机抽样得到动作 $a_t\sim\pi(\cdot\mid s_t)$。
+直接求策略函数比较困难，所以我们要用神经网络来近似策略函数，这个神经网络被称为策略网络（Policy Network），
+记作 $\pi(a\mid s;\T)$，$\T$ 是神经网络的参数，一开始随机初始化，然后通过策略梯度（Policy Gradient）算法来学习参数 $\T$。
+
+这节课的主要内容就是：推导策略梯度和计算策略梯度。策略梯度是价值函数 $V$ 关于 $\T$ 的导数；
+算出了策略梯度，就做\textbf{梯度上升}来更新参数 $\T$。为什么要做梯度上升呢？因为我们希望价值函数 $V$ 越大越好。
+目标函数是 $V$ 关于状态 $S$ 的期望 $J(\T)=\E_S[V(S;\T)]$，这个目标函数可以理解为：使用策略函数 $\pi$，
+agent 的\textbf{平均胜算}有多大。策略函数越好，这个目标函数就会越大，agent 的平均胜算也就越大。
+
+上节课我们讲了价值学习，这节课讲了策略学习。要是把价值学习和策略学习结合起来，就有了 actor-critic 方法——
+我们下节课讲 actor-critic 方法。这节课就到这里，谢谢大家观看。
+
+\end{document}

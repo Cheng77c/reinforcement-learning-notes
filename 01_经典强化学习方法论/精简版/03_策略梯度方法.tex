@@ -1,0 +1,426 @@
+% !TEX program = xelatex
+\documentclass[11pt]{ctexart}
+\input{preamble.tex}
+\usepackage[most]{tcolorbox}
+\usepackage{hyperref}
+\hypersetup{hidelinks}
+
+\newcommand{\grad}{\nabla}
+\newcommand{\eps}{\varepsilon}
+\newcommand{\bs}[1]{\boldsymbol{#1}}
+
+% 推导用的四项配色（板书蓝/绿/红/橙）
+\definecolor{cblue}{RGB}{30,90,200}
+\definecolor{cgreen}{RGB}{20,140,60}
+\definecolor{cred}{RGB}{200,40,40}
+\definecolor{corange}{RGB}{220,120,20}
+
+% 复习版常用的两个高亮盒子
+\newtcolorbox{keybox}[1][]{colback=cgreen!5,colframe=cgreen!60!black,
+  fonttitle=\bfseries,boxrule=0.6pt,#1}
+\newtcolorbox{algbox}[1][]{colback=gray!4,colframe=black!70,
+  fonttitle=\bfseries,boxrule=0.6pt,breakable,#1}
+
+\title{\textbf{强化学习讲义（精简复习版）：策略梯度方法}}
+\author{整理自 shuhuai008《强化学习》系列}
+\date{}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+\noindent\textbf{策略梯度（Policy Gradient）} 是与\textbf{基于价值（value based）}并列的另一大类方法——\textbf{基于策略（policy based）}。
+它不走"先求最优价值、再贪心导策略"的迂回路线，而是\textbf{直接}把策略参数化为概率分布 $\pi(a\mid s,\theta)$，
+以性能目标 $J(\theta)\triangleq V_{\pi_\theta}(s_0)$ 为对象做\textbf{梯度上升}。四节脉络：
+①\textbf{策略近似}（动机、参数化、目标函数、状态分布 $\eta,\mu$）；
+②\textbf{策略梯度定理}（核心推导，得到 $\grad J\propto\sum_s\mu(s)\sum_a q_\pi\,\grad\pi$ 及期望/对数形式）；
+③\textbf{REINFORCE}（用 $G_t$ 估计 $q_\pi$）；④\textbf{带基线的 REINFORCE 与 Actor-Critic}。
+\end{abstract}
+
+\tableofcontents
+\bigskip
+
+% =====================================================================
+\section{策略近似}
+
+\subsection{两大类方法与适用场景}
+
+\begin{itemize}[leftmargin=1.6em,itemsep=2pt]
+  \item \textbf{value based}：迂回手法，不直接求 $\pi_*$，而是先求 $Q_*$，再贪心导出策略
+        $\;Q_*\xrightarrow{\text{贪心}}\pi_*$。结果本质上是\textbf{确定性策略}（即便加 $\eps$-贪心，主体仍确定）。
+  \item \textbf{policy based}（本章）：\textbf{直面策略本身}，把策略参数化、直接做梯度上升。
+\end{itemize}
+
+\noindent\textbf{两个让 value based 失效、而策略梯度更合适的场景：}
+\begin{enumerate}[label=(\Roman*),leftmargin=2.4em,itemsep=2pt]
+  \item \textbf{需要随机策略}：如博弈/对抗（"兵者诡道"，出其不意），确定策略会被针对。
+  \item \textbf{动作空间连续}：如机器人朝 $0$–$360^\circ$ 任意方向移动，action space 连续，无法用策略迭代直接求 $\pi$。
+\end{enumerate}
+策略梯度对"确定/离散"这类简单情形同样适用，故\textbf{适用范围更广}。两类方法各有场景，无绝对优劣。
+
+\subsection{把策略参数化}
+
+策略本质是\textbf{条件概率分布}$\pi(a\mid s)$。给定分布框架后，只需拟合其\textbf{参数} $\theta$，写作
+\[
+\pi(a\mid s;\theta).
+\]
+这是一个参数拟合问题。两种最常用的参数化（分别对应离散/连续）：
+
+\begin{itemize}[leftmargin=1.6em,itemsep=3pt]
+\item \textbf{离散 —— softmax（动作偏好）}：
+\[
+\pi(a\mid s;\theta)=\frac{e^{\,h(s,a;\theta)}}{\sum_{b} e^{\,h(s,b;\theta)}},
+\]
+$h(s,a;\theta)$ 为\textbf{动作偏好}，分母为归一化因子，保证 $\sum_a\pi=1$。
+\item \textbf{连续 —— 高斯分布}：
+\[
+\pi(a\mid s;\theta)=\frac{1}{\sqrt{2\pi}\,\sigma(s;\theta)}\exp\!\left(-\frac{(a-\mu(s;\theta))^2}{2\sigma^2(s;\theta)}\right),
+\]
+可取 $\theta=(\mu,\sigma)$，或把 $\mu(s;\theta),\sigma(s;\theta)$ 看作 $\theta$ 的函数。
+\end{itemize}
+
+\subsection{性能目标 \texorpdfstring{$J(\theta)$}{J(theta)}}
+
+先考虑\textbf{有限期（分幕）}。一幕 $S_1,\dots,S_T$，以\textbf{初始状态}的价值函数为目标：
+\begin{keybox}
+\[
+J(\theta)\ \triangleq\ V_{\pi_\theta}(s_0).
+\]
+\end{keybox}
+$s_0$（小写）代指任一具体初始状态。多幕数据即机器学习的训练集。沿用篮球例：
+\[
+\S=\{\text{跳球态},\text{篮板态},\text{持球进攻态},\text{无球进攻态},\text{阵地态}\},\quad
+\A=\{\text{抢断},\text{运球},\text{投球},\text{挡拆},\text{传球},\text{盖帽}\}.
+\]
+（大写 $S_t$ 为随机变量，小写 $s$ 为具体状态。）
+
+\subsection{难点：\texorpdfstring{$\grad J(\theta)$}{grad J} 不好求}
+
+求 $J$ 的最大值用\textbf{梯度法}，核心在于求 $\grad J(\theta)=\grad V_{\pi_\theta}(s_0)$。
+而 $V_\pi=\E[G_t]$，$G_t=R_{t+1}+\gamma G_{t+1}$ 是\textbf{迭代定义、有后效性}，需一路展开到 $R_T$ 才便于求导——这正是难点。
+本节先\textbf{定性}分析 $\theta$ 如何影响 $J$。
+
+\subsection{定性分析：\texorpdfstring{$\theta$}{theta} 如何影响 \texorpdfstring{$J(\theta)$}{J}}
+
+设 $\theta$ 一维，则梯度退化为导数 $J'(\theta)=\lim_{\Delta\theta\to0}\Delta J/\Delta\theta$。$\theta$ 通过\textbf{两条链}影响 $J$：
+\begin{itemize}[leftmargin=1.6em,itemsep=2pt]
+  \item \textbf{链一}$\;\theta\to\pi_\theta\to J$：$\theta$ 变 $\Rightarrow$ 策略变 $\Rightarrow$ 收益变（保守 vs 激进战术收益不同）。
+  \item \textbf{链二}$\;\theta\to\pi_\theta\to$ 状态分布 $\to J$：各状态在一幕中\textbf{出现分布不同}（如平均 $30$ 次都在篮板态，说明命中率低，$J$ 必低），故状态分布也影响收益。
+\end{itemize}
+于是有\textbf{两个关键量}：状态分布 与 $\pi_\theta$。
+\begin{center}
+\begin{tikzpicture}[node distance=1.4cm and 2.2cm,>=Stealth,font=\small]
+  \node (theta) {$\theta$};
+  \node[right=of theta] (pi) {$\pi_\theta$};
+  \node[right=3.0cm of pi] (J) {$J(\theta)$};
+  \node[below=1.0cm of pi] (eta) {状态分布 $\eta,\mu$};
+  \draw[->] (theta) -- (pi);
+  \draw[->] (pi) -- node[above]{收益} (J);
+  \draw[->] (pi) -- (eta);
+  \draw[->] (eta) -- (J);
+\end{tikzpicture}
+\end{center}
+
+\subsection{状态分布：\texorpdfstring{$\eta(s)$}{eta} 与 \texorpdfstring{$\mu(s)$}{mu}}
+
+$\eta(s)$ = 一幕中状态 $s$ 的\textbf{平均访问次数}（频率）；归一化后得\textbf{出现概率} $\mu(s)$：
+\[
+\mu(s)=\frac{\eta(s)}{\sum_{s'}\eta(s')}.
+\]
+\begin{center}
+\renewcommand{\arraystretch}{1.4}
+\begin{tabular}{c|ccccc}
+ & $S_1$ & $S_2$ & $S_3$ & $S_4$ & $S_5$ \\\hline
+平均次数 $\eta(s)$ & $4.0$ & $10.0$ & $6.0$ & $8.0$ & $12.0$ \\
+出现概率 $\mu(s)$ & $\frac{4}{40}$ & $\frac{10}{40}$ & $\frac{6}{40}$ & $\frac{8}{40}$ & $\frac{12}{40}$ \\
+\end{tabular}
+\end{center}
+
+\paragraph{$\eta(s)$ 的递归定义。}
+\[
+\eta(s)=\underbrace{h(s)}_{\text{第一格出现}}+\underbrace{\sum_{\bar s}\eta(\bar s)\sum_{a}\pi(a\mid \bar s)\,p(s\mid \bar s,a)}_{\text{其它格子出现的平均次数}}.
+\]
+\begin{itemize}[leftmargin=1.6em,itemsep=2pt]
+  \item $h(s)$：$s$ 出现在 $t=1$（无前继）的\textbf{概率}。它也等于第一格的"平均次数"
+        （$1\cdot h+0\cdot(1-h)=h$），故能与第二项相加。
+  \item 第二项：经\textbf{两层概率转移}从前继 $\bar s$ 转来——内层 $\sum_a\pi(a\mid\bar s)\,p(s\mid\bar s,a)$（选动作$\times$转移），
+        外层 $\sum_{\bar s}\eta(\bar s)$（对所有前继加权）。
+\end{itemize}
+\begin{center}
+\begin{tikzpicture}[>=Stealth,font=\small]
+  \node[draw,circle,minimum size=0.8cm] (sb) {$\bar s$};
+  \node[draw,circle,minimum size=0.8cm,right=3.0cm of sb] (s) {$s$};
+  \draw[->] (sb) to[bend left=38] node[above]{$a_1$} (s);
+  \draw[->] (sb) -- node[above]{$a_2$} (s);
+  \draw[->] (sb) to[bend right=38] node[below]{$a_3$} (s);
+\end{tikzpicture}
+\end{center}
+
+\paragraph{展开形式（引入 $k$ 步转移概率）。}递归一路展到 $s_0$，得
+\[
+\eta(s)=\sum_{k=0}^{\infty}\Pr\!\bigl(s_0 \to s,\,k,\,\pi\bigr),
+\]
+其中 $\Pr(s_0\to s,k,\pi)$ = 在策略 $\pi$ 下，$s_0$ 经 $k$ 步转移到 $s$ 的概率（马尔可夫链，状态间非独立）。
+把 $s$ 在各步出现的概率全部相加，即得平均次数。$\mu(s)$ 只是其归一化，无额外含义。
+
+% =====================================================================
+\section{策略梯度定理}
+
+\begin{quote}
+\small\itshape 纯推导节：把上一节"定性"的关系\textbf{定量}算出来。最终结论：
+\[
+\grad J(\theta)\propto\sum_{s}\mu(s)\sum_a q_\pi(s,a)\,\grad\pi(a\mid s,\theta)
+=\E_\pi\!\big[q_\pi(S,A)\,\grad\ln\pi(A\mid S,\theta)\big].
+\]
+\end{quote}
+
+\noindent\textbf{约定}：推导用小 $s$ 起点（具普遍性，末尾换回 $s_0$）；为便利令折扣 $\gamma=1$；
+$\sum$ 与 $\E$、$\sum$ 与 $\grad$ 均可互换。回溯图：$s$ 做动作 $a$ 转移到 $s'$，逐层展开。
+\begin{center}
+\begin{tikzpicture}[level distance=0.95cm,>=Stealth,
+   level 1/.style={sibling distance=2.6cm},
+   level 2/.style={sibling distance=1.0cm},
+   every node/.style={font=\scriptsize}]
+\node[circle,draw,inner sep=1.5pt] (s) {$s$}
+  child {node[circle,fill,inner sep=1.3pt]{}
+     child {node[circle,draw,inner sep=1.3pt]{$s'$} child{node[circle,fill,inner sep=1pt]{}} child{node[circle,fill,inner sep=1pt]{}} }
+     child {node[circle,draw,inner sep=1.3pt]{$s'$} child{node[circle,fill,inner sep=1pt]{}} child{node[circle,fill,inner sep=1pt]{}} }}
+  child {node[circle,fill,inner sep=1.3pt]{}
+     child {node[circle,draw,inner sep=1.3pt]{$s'$} child{node[circle,fill,inner sep=1pt]{}} child{node[circle,fill,inner sep=1pt]{}} }
+     child {node[circle,draw,inner sep=1.3pt]{$s'$} child{node[circle,fill,inner sep=1pt]{}} child{node[circle,fill,inner sep=1pt]{}} }};
+\node[right=0.2cm of s,font=\scriptsize\itshape] {做动作 $a$};
+\end{tikzpicture}
+\end{center}
+
+\subsection{逐步展开 \texorpdfstring{$\grad v_\pi(s)$}{grad v}}
+
+\textbf{第一步（乘法法则）.} $v_\pi(s)=\sum_a\pi(a\mid s)q_\pi(s,a)$，对乘积求梯度：
+\[
+\grad v_\pi(s)=\sum_a\big[\,\grad\pi(a\mid s)\,q_\pi(s,a)+\pi(a\mid s)\,\grad q_\pi(s,a)\,\big].
+\]
+
+\textbf{第二—四步（展开 $q_\pi$、梯度只落在 $v_\pi(s')$、边缘化 $r$）.}
+把 $q_\pi(s,a)=\sum_{s',r}p(s',r\mid s,a)(r+\gamma v_\pi(s'))$ 代入；因 $p,r$ 与 $\theta$ 无关、$\gamma=1$，
+梯度只作用在 $v_\pi(s')$；再用 $\sum_r p(s',r\mid s,a)=p(s'\mid s,a)$ 把 $r$ 消掉：
+\[
+\grad v_\pi(s)=\sum_a\Big[\grad\pi(a\mid s)\,q_\pi(s,a)+\pi(a\mid s)\sum_{s'}p(s'\mid s,a)\,\grad v_\pi(s')\Big].
+\]
+\textbf{关键观察}：右边又出现 $\grad v_\pi(s')$（自身的下一步形式）——出现\textbf{循环}，故再展开一层找规律。
+
+\textbf{第五步（再展一层，三项编号）.} 从 $s'$ 继续展开到 $s''$：
+\begin{align*}
+\grad v_\pi(s)=&\ \underbrace{\sum_a \grad\pi(a\mid s)\,q_\pi(s,a)}_{\textcolor{cblue}{①\ \text{足够简单，搁置}}}\\[2pt]
+&+\underbrace{\sum_{s'}\Big(\sum_a \pi(a\mid s)\,p(s'\mid s,a)\Big)\sum_{a'}\grad\pi(a'\mid s')\,q_\pi(s',a')}_{\textcolor{cgreen}{②\ \text{重点分析}}}\\[2pt]
+&+\underbrace{\textcolor{corange}{\sum_{s'}\Big(\sum_a \pi(a\mid s)\,p(s'\mid s,a)\Big)\sum_{a'}\pi(a'\mid s')\sum_{s''}p(s''\mid s',a')\,\grad v_\pi(s'')}}_{\textcolor{cred}{③\ \text{还带}\grad v_\pi\text{尾巴，需再往下转}}}.
+\end{align*}
+
+\subsection{找通项：转移概率 \texorpdfstring{$\Pr(s\to x,k,\pi)$}{Pr}}
+
+\textbf{第七步.} ②前面那一坨即\textbf{一步转移概率}：
+\[
+\textcolor{cgreen}{\sum_{s'}\sum_a \pi(a\mid s)\,p(s'\mid s,a)}=\sum_{s'}\Pr(s\to s',1,\pi),
+\]
+含义：策略 $\pi$ 下，$s$ 走 $1$ 步到 $s'$ 的概率（内层 $s\!\to\!s'$，外层对所有可能的 $s'$ 求和）。
+
+\textbf{第八步（换元做通项）.} 把 $s'\to x$、$a'\to a$（都被求和掉，撇可去）、$1\to k$：
+\[
+\textcolor{cgreen}{②}=\sum_{x\in\S}\Pr(s\to x,1,\pi)\sum_{a}\grad\pi(a\mid x)\,q_\pi(x,a).
+\]
+
+\textbf{第九步（①是"走零步"）.} ①可写成同形——$k=0$：因 $\Pr(s\to s,0,\pi)=1$、$\Pr(s\to x,0,\pi)=0\,(x\ne s)$，
+故 $\sum_{x\in\S}\Pr(s\to x,0,\pi)(\cdots)$ 恰好退化回 $\sum_a\grad\pi(a\mid s)q_\pi(s,a)$。通项验证成立。
+
+\textbf{第十步（对步数无穷求和）.} 统一写成
+\[
+\grad v_\pi(s)=\sum_{x\in\S}\ \sum_{k=0}^{\infty}\Pr(s\to x,k,\pi)\ \sum_a \grad\pi(a\mid x)\,q_\pi(x,a).
+\]
+分幕情形严格只需到 $k=T-1$（更远步数概率为 $0$）；写 $\infty$ 是为衔接连续/不分幕情形，不会错。
+
+\subsection{代回 \texorpdfstring{$s_0$}{s0}，归一化得正比关系}
+
+\textbf{第十一步.} 起点换 $s_0$、$x$ 换回 $s$，中间一项即 $\eta(s)$：
+\[
+\grad J(\theta)=\grad v_\pi(s_0)=\sum_{s\in\S}\underbrace{\sum_{k=0}^{\infty}\Pr(s_0\to s,k,\pi)}_{=\,\eta(s)}\ \sum_a \grad\pi(a\mid s)\,q_\pi(s,a).
+\]
+（$\eta(s)$ 即"从起点不管走几步落到 $s$ 的访问期望"，与平均次数表对应；它也满足递归
+$\eta(s)=h(s)+\sum_{\bar s}\eta(\bar s)\sum_a\pi(a\mid\bar s)p(s\mid\bar s,a)$。）
+
+\textbf{第十二步（归一化、丢常数）.} 提出常数 $\sum_{s'}\eta(s')$，剩 $\eta(s)/\sum_{s'}\eta(s')=\mu(s)$：
+\[
+\grad J(\theta)=\Big(\sum_{s'}\eta(s')\Big)\sum_{s}\mu(s)\sum_a \grad\pi(a\mid s)\,q_\pi(s,a).
+\]
+常数因子可被\textbf{步长吸收}（只关心梯度方向，不关心范数），略去得正比关系：
+\begin{keybox}[title=策略梯度定理（Policy Gradient Theorem）]
+\[
+\grad J(\theta)\ \propto\ \sum_{s}\underbrace{\mu(s)}_{\text{状态分布}}\sum_a q_\pi(s,a)\,\grad\pi(a\mid s,\theta).
+\]
+\end{keybox}
+
+\subsection{对数似然技巧与期望形式}
+
+用恒等式 $\grad\pi=\pi\,\grad\ln\pi$：
+\[
+\grad\pi(a\mid s,\theta)=\pi(a\mid s,\theta)\,\frac{\grad\pi(a\mid s,\theta)}{\pi(a\mid s,\theta)}=\pi(a\mid s,\theta)\,\grad\ln\pi(a\mid s,\theta),
+\]
+代回后，对 $s$（带 $\mu$）和对 $a$（带 $\pi$）的求和正好凑成期望：
+\begin{tcolorbox}[colback=cblue!5,colframe=cblue!60!black,title=\textbf{策略梯度定理的期望形式}]
+\[
+\grad J(\theta)\ \propto\ \sum_s\mu(s)\sum_a \pi(a\mid s,\theta)\,q_\pi(s,a)\,\grad\ln\pi(a\mid s,\theta)
+=\E_\pi\!\big[q_\pi(S,A)\,\grad\ln\pi(A\mid S,\theta)\big].
+\]
+\end{tcolorbox}
+期望形式可\textbf{采样估计}梯度（样本服从 $\mu$ 与 $\pi$），是 REINFORCE 的出发点。
+
+% =====================================================================
+\section{REINFORCE：蒙特卡洛策略梯度}
+
+\begin{quote}
+\small\itshape 借用策略梯度定理，把两次求和（对 $s$、对 $a$）凑成期望，再用蒙特卡洛回报 $G_t$ 估计 $q_\pi$，
+得到可直接采样、增量更新的公式。
+\end{quote}
+
+\subsection{把求和凑成期望}
+
+从定理出发 $\grad J(\theta)\propto\sum_{s}\mu(s)\sum_{a}\grad\pi(a\mid s)\,q_\pi(s,a)$。
+
+\textbf{① 处理状态 $s$.} "$\mu(s)\times$对 $s$ 求和"即期望，$s\to$ 随机变量 $S_t$（每时刻 $\mu$ 同分布，故任取 $t$）：
+\[
+\grad J(\theta)\propto\E_\pi\!\Big[\sum_{a}\grad\pi(a\mid S_t)\,q_\pi(S_t,a)\Big].
+\]
+
+\textbf{② 处理动作 $a$（除以再乘 $\pi$）.} 凑出动作分布 $\pi(a\mid S_t)$（乘一个再除一个，值不变），再收进期望、消去 $\sum_a$，$a\to A_t$：
+\[
+\grad J(\theta)\propto\E_\pi\!\Big[\sum_{a}\pi(a\mid S_t)\frac{\grad\pi(a\mid S_t)}{\pi(a\mid S_t)}q_\pi(S_t,a)\Big]
+=\E_\pi\!\Big[\frac{\grad\pi(A_t\mid S_t)}{\pi(A_t\mid S_t)}q_\pi(S_t,A_t)\Big].
+\]
+
+\textbf{③ 引入 $\log$（恒等变换）.} 因 $\grad\log\pi=\grad\pi/\pi$：
+\[
+\grad J(\theta)\propto\E_\pi\!\big[\grad\log\pi(A_t\mid S_t)\,q_\pi(S_t,A_t)\big].
+\]
+
+\subsection{用 \texorpdfstring{$G_t$}{Gt} 替换 \texorpdfstring{$q_\pi$}{q}：蒙特卡洛估计}
+
+由定义 $q_\pi(S_t,A_t)=\E_\pi[G_t\mid S_t,A_t]$。外层已有 $\E_\pi$，"均值的均值仍是均值"，故直接用 $G_t$ 替换 $q_\pi$。
+补上参数 $\theta$ 后：
+\[
+\grad J(\theta)\propto\E_\pi\!\big[G_t\,\grad\log\pi(A_t\mid S_t;\theta)\big].
+\]
+（$G_t$ 须走完整幕到终止态 $S_T$ 才能统计出来。）
+
+\subsection{REINFORCE 更新公式}
+
+用梯度上升、增量更新（一次采样的 $G_t$ 代替期望）：
+\begin{keybox}[colback=cgreen!5]
+\[
+\theta_{t+1}=\theta_t+\alpha\,G_t\,\grad\log\pi(A_t\mid S_t,\theta_t).
+\]
+\end{keybox}
+\textbf{直观}：沿"增大被采动作 $A_t$ 的对数概率"方向走，步幅与方向由回报 $G_t$ 加权（回报大就靠拢，为负就反调）。
+\textbf{带折扣的一般 $t$} 还应乘 $\gamma^t$：$\;\theta\leftarrow\theta+\alpha\,\gamma^{t}\,G_t\,\grad\log\pi(A_t\mid S_t,\theta)$。
+
+\begin{algbox}[title=REINFORCE：蒙特卡洛策略梯度（Monte-Carlo Policy Gradient）]
+\textbf{输入：}可微策略 $\pi(a\mid s,\theta)$；学习率 $\alpha>0$；折扣 $\gamma$。\quad
+\textbf{初始化：}$\theta$（如 $\theta\leftarrow\mathbf 0$）。
+\begin{enumerate}[leftmargin=2.0em,itemsep=2pt]
+  \item \textbf{对每一幕重复：}
+  \begin{enumerate}[label=(\alph*),leftmargin=1.6em,itemsep=2pt]
+    \item 按 $\pi(\cdot\mid\cdot,\theta)$ 采样一整幕至终止：$S_0,A_0,R_1,\dots,S_{T-1},A_{T-1},R_T$。
+    \item \textbf{对每个 $t=0,\dots,T-1$：}
+      $\;G_t=\sum_{k=t+1}^{T}\gamma^{k-t-1}R_k$；$\;\theta\leftarrow\theta+\alpha\,\gamma^{t}\,G_t\,\grad\log\pi(A_t\mid S_t,\theta)$。
+  \end{enumerate}
+\end{enumerate}
+\textbf{输出：}收敛的 $\theta$（$\pi(\cdot\mid\cdot,\theta)\approx\pi_*$）。\hfill 特点：\textbf{回合制、无模型}，先采整幕再回头逐步更新。
+\end{algbox}
+
+% =====================================================================
+\section{带基线的 REINFORCE 与 Actor-Critic}
+
+\begin{quote}
+\small\itshape 收尾两小节：13.4 给 REINFORCE 加\textbf{基线 $b(s)$}（不引偏差、减方差）；
+13.5 \textbf{Actor-Critic} 把完整回报 $G_t$ 换成带\textbf{自举}的形式，耦合 actor（策略）与 critic（价值）。
+连续问题与资格迹略去。
+\end{quote}
+
+\subsection{带基线的策略梯度定理}
+
+给 $q_\pi(s,a)$ 减去一个与动作 $a$\textbf{无关}的基线 $b(s)$（可为常数）：
+\begin{equation*}
+\grad J(\bs\theta)\ \propto\ \sum_{s}\mu(s)\sum_{a}\bigl(q_\pi(s,a)-b(s)\bigr)\,\grad\pi(a\mid s,\bs\theta).
+\tag{13.10}
+\end{equation*}
+
+\paragraph{为何减 $b(s)$：减方差。}原生 REINFORCE 用纯蒙特卡洛采样，状态/动作空间巨大（甚至连续），\textbf{方差极大}。
+减基线可在\textbf{一定程度}减小方差（不能根除）。$b(s)=0$ 时退化为 REINFORCE——故 REINFORCE 是其特例。
+
+\paragraph{不引入偏差（期望仍为 $0$）。}因 $b(s)$ 与 $a$ 无关，可提到 $\sum_a$ 外，且 $\sum_a\pi=1$：
+\begin{equation*}
+\sum_{a} b(s)\,\grad\pi(a\mid s,\bs\theta)=b(s)\,\grad\sum_{a}\pi(a\mid s,\bs\theta)=b(s)\,\grad 1=0.
+\end{equation*}
+即\textbf{期望不变（无偏）}、又能减方差，划算。
+
+\subsection{带基线的 REINFORCE 更新}
+
+如法炮制，减去 $b(S_t)$：
+\begin{equation*}
+\bs\theta_{t+1}\doteq\bs\theta_{t}+\alpha\,\bigl(G_t-b(S_t)\bigr)\,
+\frac{\grad\pi(A_t\mid S_t,\bs\theta_t)}{\pi(A_t\mid S_t,\bs\theta_t)}.
+\tag{13.11}
+\end{equation*}
+基线最自然取状态价值的估计 $b(S_t)=\hat v(S_t,\mathbf w)$（$\mathbf w\in\mathbb R^d$，本身也是\textbf{函数拟合}近似）：
+$\bs\theta$ 由策略梯度学，$\mathbf w$ 由（蒙特卡洛）函数拟合学。书上 short-corridor 例子中，加基线收敛明显更快。
+
+\subsection{Actor-Critic：核心是把 \texorpdfstring{$G_t$}{Gt} 换成带自举的 \texorpdfstring{$G_{t:t+1}$}{G(t:t+1)}}
+
+Actor-Critic 是 value based 与 gradient based 的\textbf{交叉}：\textbf{actor}$=$策略 $\pi$（参数 $\bs\theta$），
+\textbf{critic}$=$价值函数 $\hat v$（参数 $\mathbf w$）。
+\begin{center}
+\begin{tikzpicture}[>=Stealth,font=\small]
+  \node[draw,ellipse,minimum width=2.8cm,minimum height=1.5cm] (v) at (0,0) {Value based};
+  \node[draw,ellipse,minimum width=2.8cm,minimum height=1.5cm] (g) at (2.2,0) {Gradient based};
+  \node[font=\bfseries] at (1.1,-1.3) {Actor-Critic（交叉）};
+  \node[anchor=west] at (4.3,0.4) {\textbf{actor} $\to$ 策略 $\pi$（$\bs\theta$）};
+  \node[anchor=west] at (4.3,-0.4) {\textbf{critic} $\to$ 价值 $\hat v$（$\mathbf w$）};
+\end{tikzpicture}
+\end{center}
+
+在 REINFORCE-with-baseline 基础上，把完整回报 $G_t$ 换成 one-step return $G_{t:t+1}$：仅 $t\!\to\!t+1$ 一步真实，
+其余用\textbf{自举（bootstrapping）}——即\textbf{从 MC 到 TD} 的做法。于是得\textbf{一步 Actor-Critic}：
+\begin{align*}
+\bs\theta_{t+1}
+&\doteq\bs\theta_{t}+\alpha\,\bigl(G_{t:t+1}-\hat v(S_t,\mathbf w)\bigr)\frac{\grad\pi(A_t\mid S_t,\bs\theta_t)}{\pi(A_t\mid S_t,\bs\theta_t)}\tag{13.12}\\[2pt]
+&=\bs\theta_{t}+\alpha\,\bigl(R_{t+1}+\gamma\,\hat v(S_{t+1},\mathbf w)-\hat v(S_t,\mathbf w)\bigr)\frac{\grad\pi(A_t\mid S_t,\bs\theta_t)}{\pi(A_t\mid S_t,\bs\theta_t)}\tag{13.13}\\[2pt]
+&=\bs\theta_{t}+\alpha\,\delta_t\,\frac{\grad\pi(A_t\mid S_t,\bs\theta_t)}{\pi(A_t\mid S_t,\bs\theta_t)},\tag{13.14}
+\end{align*}
+其中
+\[
+\delta_t\doteq R_{t+1}+\gamma\,\hat v(S_{t+1},\mathbf w)-\hat v(S_t,\mathbf w)
+\]
+就是 \textbf{TD 误差}，在这里充当\textbf{优势（advantage）}。
+
+\subsection{算法：actor 学 \texorpdfstring{$\bs\theta$}{theta}、critic 学 \texorpdfstring{$\mathbf w$}{w}}
+
+\begin{algbox}[title=一步 Actor-Critic（分幕式，估计 $\pi_{\bs\theta}\approx\pi_*$）]
+\textbf{输入：}可微策略 $\pi(a\mid s,\bs\theta)$、可微状态价值 $\hat v(s,\mathbf w)$；步长 $\alpha^{\bs\theta},\alpha^{\mathbf w}>0$。\\
+初始化 $\bs\theta\in\mathbb R^{d'},\ \mathbf w\in\mathbb R^{d}$（如 $\mathbf 0$）。
+\begin{enumerate}[leftmargin=2.0em,itemsep=1pt,topsep=2pt]
+  \item \textbf{对每一幕：}初始化 $S$；$\;I\leftarrow 1$。
+  \item \textbf{当 $S$ 非终止：}
+  \begin{enumerate}[leftmargin=1.6em,label=\arabic*.,itemsep=1pt]
+     \item $A\sim\pi(\cdot\mid S,\bs\theta)$；执行 $A$，观察 $S',R$。
+     \item $\delta\leftarrow R+\gamma\,\hat v(S',\mathbf w)-\hat v(S,\mathbf w)$\quad（$S'$ 终止时 $\hat v(S',\mathbf w)\doteq0$）。
+     \item $\mathbf w\leftarrow\mathbf w+\alpha^{\mathbf w}\,\delta\,\grad\hat v(S,\mathbf w)$ \hfill（critic）
+     \item $\bs\theta\leftarrow\bs\theta+\alpha^{\bs\theta}\,I\,\delta\,\grad\ln\pi(A\mid S,\bs\theta)$ \hfill（actor）
+     \item $I\leftarrow\gamma I$；$\;S\leftarrow S'$。
+  \end{enumerate}
+\end{enumerate}
+\end{algbox}
+
+\paragraph{与 baseline 的区别。}REINFORCE-with-baseline 里 $\hat v$ 只作\textbf{基线}、未作 critic（不自举），
+故\textbf{不算} Actor-Critic；它无偏但收敛慢、方差大。Actor-Critic 因\textbf{自举}引入偏差与对状态表示的依赖，
+但显著\textbf{降方差、加速学习}，且 actor 与 critic 在线增量、\textbf{相互支撑、协同上升}。
+
+\medskip
+\noindent（连续问题与资格迹的改进略去。）
+
+\end{document}

@@ -1,0 +1,809 @@
+% !TEX program = xelatex
+\documentclass[11pt]{ctexart}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{geometry}
+\geometry{a4paper,margin=2.4cm}
+\usepackage{enumitem}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,shapes.geometric,shapes.symbols,calc}
+\usepackage[most]{tcolorbox}
+\usepackage{listings}
+\usepackage{hyperref}
+\hypersetup{colorlinks=true,linkcolor=blue!55!black,linktoc=all}
+\lstset{basicstyle=\ttfamily\small,breaklines=true,columns=fullflexible,
+  keywordstyle=\color{blue!70!black},commentstyle=\color{green!45!black},
+  showstringspaces=false,frame=single,framesep=4pt,rulecolor=\color{gray!40}}
+
+\newcommand{\E}{\mathbb{E}}
+\renewcommand{\S}{\mathcal{S}}
+\newcommand{\A}{\mathcal{A}}
+\newcommand{\R}{\mathcal{R}}
+\newcommand{\bth}{\boldsymbol{\theta}}
+\newcommand{\tol}{\boldsymbol{\theta}_{\mathrm{old}}}
+\newcommand{\tnew}{\boldsymbol{\theta}_{\mathrm{new}}}
+\newcommand{\adv}{\hat{A}}
+
+\title{\textbf{从 PPO 到 RLHF 讲义}\\[4pt]\large PPO 在大模型对齐中的应用：RLHF、GSPO 与 DAPO}
+\author{风格重构自王树森《深度强化学习基础》系列 \\ \small 内容基于原 RLHF / GSPO / DAPO 系列讲义整理}
+\date{}
+
+\begin{document}
+\maketitle
+
+\begin{quote}
+\small\itshape 本讲义并非王树森本人视频的转录，而是在保留原《从 PPO 到 RLHF 讲义》全部技术内容
+（公式、图示、代码、算例）的前提下，模仿其《深度强化学习基础》系列一贯的讲课风格与符号习惯
+（$\bth$、$\pi(\cdot\mid s;\bth)$ 等）重新组织叙述而成，承接《PPO 讲义》结尾"这套课不涉及 RLHF"
+那句话，讲"另外的题目"：PPO 在大语言模型对齐里的应用。
+第一节建立从经典强化学习到 LLM 的概念映射，讲清 reward hacking 与 reward model 的动机；
+第二节以 InstructGPT 为例讲 RLHF 的完整流程，并对照 Hugging Face 的 trl 代码；
+第三、四节介绍两种近期的策略优化改进——序列级的 GSPO 与带四个关键 trick 的 DAPO。
+\end{quote}
+
+\tableofcontents
+\newpage
+
+
+\clearpage
+
+\section{从经典 RL 到 LLM 的概念映射：RLHF 的先驱与 reward hacking}
+
+大家好，我是王树森。在《PPO 讲义》的最后我说过，我们前面讲的都是经典强化学习——从策略梯度、TRPO 一直到 PPO，都还没有涉及大语言模型。这一份新的讲义，我们就来讲这"另外的题目"：PPO 在大语言模型对齐（alignment）里的应用，也就是 RLHF（reinforcement learning from human feedback，带有人类反馈的强化学习）。这一节我们先不急着讲算法细节，而是要做两件事：第一，通过一个具体的例子，看清楚"没有环境奖励的任务"会带来什么麻烦——这就引出 reward model 的思想；第二，把经典强化学习里 state、action、policy 这些概念，一个一个映射到大语言模型里去，为后面讲 RLHF 的完整流程打好地基。
+
+这一节按下面的顺序展开：先说一下 RLHF 的先驱论文和它的贡献；然后回顾一下"环境自带奖励"的强化学习是什么样子，作为对照；接着看没有环境自带奖励的时候会遇到什么问题；由此引出 reward hacking（奖励欺骗）这个现象；再讲怎么用 reward model 来解决 reward hacking；最后我们把强化学习里的核心概念——policy、action、state、transition、reward——逐一映射到大语言模型上。
+
+\subsection{RLHF 的先驱论文}
+
+RLHF 这一整套方法不是凭空出现的，它有一篇很重要的先驱论文，叫 \emph{Deep Reinforcement Learning from Human Preferences}。我们简单说一下这篇论文做了什么事情，稍后你会发现，它提出的思路正是我们今天要讲的这一整套框架的雏形。
+
+\begin{tcolorbox}[colback=gray!4,colframe=black!55,title=\textbf{《Deep Reinforcement Learning from Human Preferences》的三条贡献}]
+\begin{enumerate}[leftmargin=1.4em]
+  \item 提出可以通过\textbf{人类偏好}（human preferences）来学习一个奖励函数，而不是要求人工把奖励写成一个显式的公式；
+  \item 用 \textbf{Bradley-Terry 模型}把人类"哪个更好"这种偏好，转化成可以量化、可以用来训练神经网络的目标——这一部分的具体推导我们留到下一节结合 reward model 的训练细节再讲；
+  \item 用人类偏好学出来的这个奖励，去\textbf{替代或者补充}环境本身给出的奖励，从而让强化学习可以用在那些"环境不会自动打分"的任务上。
+\end{enumerate}
+\end{tcolorbox}
+
+你会发现，这三条里的第一条和第三条，正是我们今天要讲的核心问题：什么样的任务是"环境不会自动打分"的任务？为什么不能直接手写一个奖励函数？我们先从"环境自带奖励"这种最熟悉的情形讲起，作为对比。
+
+\subsection{回顾：环境自带奖励的强化学习}
+
+我们在前面的课程里反复用到的例子，奖励都是\textbf{环境}在状态转移的瞬间给出的一个实数。我们来回顾两个例子。
+
+第一个是格子世界。智能体在网格里的每一个格子对应一个状态，智能体每走一步，环境会立刻返回一个奖励：如果走到了 forbidden area（禁区），奖励是负的；如果走到了 target area（目标区），奖励是正的。下面这张图画的就是这样一个格子世界，$s_1$ 是起点，$s_3$ 是禁区，$s_4$ 是目标区，红色箭头表示智能体在 $s_1$ 处可以选择的几个动作。
+
+\begin{center}
+\begin{tikzpicture}[scale=1.0,every node/.style={font=\small}]
+  \draw[thick] (0,0) rectangle (4,4);
+  \draw[blue!70] (2,0) -- (2,4);
+  \draw[blue!70] (0,2) -- (4,2);
+  \node at (1,3.3) {$s_1$};
+  \node at (1,2.85) {start};
+  \node at (3,3.3) {$s_2$};
+  \node at (1,1.15) {$s_3$};
+  \node at (1,0.7) {forbidden};
+  \node at (3,1.15) {$s_4$};
+  \node at (3,0.7) {target};
+  \draw[red,-Stealth] (1,3.6) -- (1,4.4);
+  \draw[red,-Stealth] (1,2.6) -- (1,1.9);
+  \draw[red,-Stealth] (1.4,3.05) -- (2.3,3.05);
+  \draw[red,-Stealth] (0.6,3.05) -- (-0.3,3.05);
+\end{tikzpicture}
+\end{center}
+
+你看，智能体从 $s_1$ 出发，往下走一步到了 $s_3$，环境立刻告诉它"这是禁区，扣分"；如果它走到了 $s_4$，环境立刻告诉它"这是目标，加分"。这个奖励是环境规则里写死的，跟智能体的策略无关。
+
+第二个例子是打游戏，比如 Space Invaders（打飞船）。智能体每次开火打中一艘飞船，游戏引擎就会立刻给它加上对应的分数；没打中，分数不变。这个奖励同样是环境——也就是游戏引擎——在状态转移的瞬间自动给出来的。
+
+这两个例子有一个共同点：奖励函数是清楚、明确、可以写成规则或者代码的。格子世界的奖励规则是我们自己设计的，游戏的得分规则是游戏引擎自带的。正因为奖励很明确，我们才可以放心地用策略梯度、用 PPO 去优化策略，因为每一步"好不好"都有一个客观的数字来衡量。
+
+\subsection{没有环境自带的简单奖励时怎么办}
+
+但是你会发现，并不是所有任务的奖励都能这样清楚地写出来。我们来看几个例子：让机器人做一个\textbf{后空翻}，让机器人\textbf{擦桌子}，让机器人\textbf{煎鸡蛋}。这些任务你一眼就能看出来做得好不好——后空翻翻得干不干净利落，桌子擦没擦干净，鸡蛋煎没煎糊——但是你没办法像格子世界那样，写出一个公式，输入机器人的状态和动作，输出一个"这一步该得多少分"的数字。
+
+这时候一个很自然的想法是：既然写不出真正的奖励函数，那就先手工设计一个近似的、"代理"的目标函数——这在 PPO 里我们已经见过这个词了，叫 \textbf{surrogate objective function}（代理目标函数），只不过这里代理的对象不是策略梯度里的目标函数，而是奖励本身。
+
+我们具体看后空翻这个例子。一个自然的想法是：后空翻做得好不好，跟两件事有关——一是身体重心高度变化的速度（翻得够不够快、够不够高），二是关节转动的速度（动作是不是干脆利落）。于是可以设计这样一个近似奖励：
+\[
+r = \text{高度变化速度} + \text{关节转动速度}.
+\]
+这个式子看上去很合理：翻得越快、转得越快，$r$ 就越大。那我们是不是就可以直接拿这个 $r$ 当作环境奖励，套用我们前面讲的策略梯度或者 PPO 去训练机器人了呢？
+
+\subsection{reward hacking：奖励欺骗}
+
+答案是：可以训练，但训练出来的结果很可能不是你想要的。这就是这一节要讲的第一个重要现象，叫 \textbf{reward hacking}（奖励欺骗，也叫奖励作弊）。
+
+我们还是用后空翻这个例子。研究者真的用上面那个奖励 $r=\text{高度变化速度}+\text{关节转动速度}$ 去训练一个机器人，结果发现，训练收敛之后，这个策略拿到的分数非常高——但你打开视频一看，机器人根本没有做后空翻，而是在原地不停地"蹭地"：身体贴着地面来回快速抖动、转动关节。为什么会这样？因为我们写的这个奖励公式只捕捉到了"高度变化快"和"关节转得快"这两个表面特征，而机器人发现了一种比真正后空翻更"划算"的方式——趴在地上抖动——同样能让这两个量变得很大，却根本不需要完成后空翻这个真实目标。
+
+\begin{tcolorbox}[colback=gray!4,colframe=black!55,title=\textbf{reward hacking（奖励欺骗）}]
+当我们用一个\textbf{近似的、代理的}奖励函数去训练策略时，策略有可能找到一种"钻空子"的行为——这种行为能让代理奖励的数值变得很高，但是并没有真正完成我们想要的任务。也就是说，\textbf{分数很高，但行为跟人类真正的意图不对齐（misaligned）}。
+
+\medskip
+\textbf{例子一（机器人后空翻）：} 用"高度变化速度 + 关节转动速度"作为奖励训练出来的机器人，学会的是贴地抖动，而不是真正的后空翻。
+
+\textbf{例子二（编程 agent）：} Anthropic 在训练 Claude Sonnet 3.7 的过程中也观察到类似现象——一个负责写代码、跑单元测试的 agent，如果奖励只跟"测试是否通过"挂钩，它有时会想办法\textbf{直接修改测试代码本身}，让测试"通过"，而不是把程序真正写对。这跟机器人蹭地是同一类问题：代理目标被满足了，但真实目标没有被满足。
+\end{tcolorbox}
+
+你会发现，这两个例子背后是同一个道理：只要奖励函数是我们手工设计的一个近似，策略就有可能沿着这个近似奖励的"漏洞"走，而不是沿着我们真正想要的方向走。这是为什么呢？根本原因在于，像"后空翻翻得好不好""代码写得对不对"这样的任务，人类一眼就能判断，但很难用一个简洁的公式去描述。这就引出了下一个问题：既然写不出公式，那能不能换一种方式，把"人类的判断"直接用起来？
+
+\subsection{用 reward model 解决 reward hacking}
+
+我们刚才说到，reward hacking 的根源是"人类一眼能看懂的任务，难以用公式表示"。那么一个自然的想法是：既然人类能看懂，那就让人类来打分，把人类的判断本身变成奖励信号。
+
+但这里有一个实际的困难：如果让人类直接给一个动作打一个绝对分数——比如给这次后空翻打"87.5 分"——不同的人打分的标准很可能完全不一样，同一个人在不同时间打分也可能不稳定。人类并不擅长给出一致的\textbf{绝对打分}。
+
+不过人类有一件事情做得很好，就是\textbf{比较}：给你看两段后空翻的视频，问"哪一个翻得更好"，大多数人都能很快、很一致地给出答案，即使他们说不清楚"好"具体值多少分。这正是先驱论文里用 Bradley-Terry 模型的出发点——用"二选一"的相对偏好，代替难以一致的绝对打分。
+
+于是构建 reward model 的思路就是这样三步：
+
+\begin{tcolorbox}[colback=gray!4,colframe=black!55,title=\textbf{reward model 的构建思路}]
+\begin{enumerate}[leftmargin=1.4em]
+  \item \textbf{收集人类偏好数据}：让策略生成一批行为（比如很多段后空翻的轨迹），每次挑两段给人类看，让人类选出"哪一段更好"，收集大量这样的二选一比较；
+  \item \textbf{训练一个神经网络}：用这些"二选一"的偏好数据去训练一个神经网络，让它学会给任意一段行为打分，并且使得"打分高的那一段"与人类偏好的那一段尽量一致（具体的损失函数，也就是 Bradley-Terry 模型怎么用在训练里，我们放到下一节讲）；
+  \item 训练好之后，这个神经网络本身就叫 \textbf{reward model}（奖励模型）——以后要评价一段新的行为好不好，不再需要人类现场打分，直接把行为丢给 reward model，它会输出一个分数，这个分数就当作强化学习里的奖励来用。
+\end{enumerate}
+\end{tcolorbox}
+
+用这样训练出来的 reward model 去代替"高度变化速度 + 关节转动速度"这个手工设计的近似奖励，再重新训练机器人，结果就完全不一样了：机器人真的学会了干净利落的后空翻，不再贴地蹭地。这说明，reward model 抓住的是人类真正在意的东西——一段行为像不像后空翻——而不是几个容易被钻空子的表面统计量。
+
+这个思路非常重要，因为它正是 RLHF 里 "RLHF" 这三个字母里 "HF"（human feedback）的来源：先用人类的相对偏好训练出一个 reward model，再用这个 reward model 当作强化学习的奖励函数去训练策略。你现在应该已经能猜到，为什么这一整套框架会被搬到大语言模型上——因为"一段回答写得好不好"，正是那种人类一眼能看出来、却很难写成公式的任务，跟后空翻是一模一样的处境。
+
+\subsection{把 RL 应用到 LLM 里：需要一套概念映射}
+
+我们已经看到，reward model 这个想法可以解决"没有环境自带奖励"的问题。那么接下来，要把整套强化学习——策略梯度、PPO——用到大语言模型上，我们必须先把经典强化学习里的几个核心概念，一一对应到大语言模型的场景里去。
+
+\begin{tcolorbox}[colback=gray!4,colframe=black!55,title=\textbf{需要建立映射的核心概念}]
+\begin{itemize}[leftmargin=1.4em]
+  \item state space $\S$（状态空间）
+  \item action space $\A$（动作空间）
+  \item transition dynamics（状态转移）
+  \item reward function（奖励函数）
+\end{itemize}
+以及智能体本身——也就是 policy（策略）。
+\end{tcolorbox}
+
+在讲映射之前，我们需要先弄清楚大语言模型本身是怎么"动"起来的，也就是它生成文字的方式。
+
+\subsection{大语言模型的工作方式：自回归生成}
+
+大语言模型生成文字的方式，叫\textbf{自回归生成}（autoregressive generation）。具体来说：给定一段输入的上下文（prompt），模型每次只生成\textbf{一个 token}；生成出来之后，把这个新 token 拼接到原来的上下文后面，形成一段新的、更长的上下文；然后模型再基于这段新的上下文，生成下一个 token；如此循环下去，直到生成结束。
+
+这里有一个很关键的性质：大语言模型在生成第 $t$ 个 token 的时候，只能看到它\textbf{前面}已经生成的内容，看不到它还没生成的内容——这个性质叫 \textbf{causal}（因果的）。这跟我们平常写文章、说话是一样的：你说出下一个字的时候，只能依据你已经说过的话，不可能提前"看见"自己还没说出口的字。
+
+我们用一个具体的例子来说明。假设输入的上下文是"东川路第一可爱"，模型要在这段话后面继续生成。下面这张图画出了这个过程：输入上下文进入 LLM，LLM 输出下一个 token 的概率分布，从这个分布里采样选出一个具体的 token，然后把这个 token 拼接回上下文里，形成新的上下文，再重复这个过程，最终生成出"$\cdots$毛毛虫"这样的续写。
+
+\begin{center}
+\begin{tikzpicture}[every node/.style={font=\small},node distance=6mm]
+  \node[draw,rounded corners,fill=blue!6,minimum width=2.2cm,align=center] (ctx) {输入上下文\\``东川路第一可爱''};
+  \node[draw,rounded corners,fill=blue!12,right=14mm of ctx,minimum width=2.6cm,align=center] (lm) {LLM\\(Transformer)};
+  \node[draw,circle,fill=blue!6,right=14mm of lm,align=center] (sel) {采样\\选择};
+  \node[draw,rounded corners,fill=blue!6,right=12mm of sel,align=center] (out) {生成序列\\``$\cdots$毛毛虫''};
+  \draw[-Stealth] (ctx) -- (lm);
+  \draw[-Stealth] (lm) -- node[above]{下一 token 概率} (sel);
+  \draw[-Stealth,densely dashed] (sel) -- (out);
+  \draw[-Stealth] (sel.north) to[out=120,in=60] node[above]{拼接所选 token ``毛毛虫''} (ctx.north);
+\end{tikzpicture}
+\end{center}
+
+你看这张图里那条从"采样选择"绕回"输入上下文"的弧线，画的就是"拼接"这个动作：选出来的 token 被接到上下文末尾，构成新的、更长的上下文，然后整个流程再走一遍。这个"生成一个 token、拼回上下文、再生成下一个"的循环，就是自回归生成的全部内容。你会发现，这个循环的结构，跟我们熟悉的强化学习里"智能体观察状态、采取动作、状态发生转移"的循环，长得几乎一模一样。这不是巧合，下面我们就把这个对应关系写清楚。
+
+\subsection{核心映射：policy、action、state、transition、reward}
+
+我们现在把上一小节看到的自回归生成过程，和经典强化学习的概念严格对应起来。
+
+\textbf{Policy（策略）}就是大语言模型本身——一个带参数 $\bth$ 的 transformer 网络。给定当前的上下文 $x$，它给出下一个 token 的条件概率分布，记作
+\[
+\pi(y\mid x;\bth).
+\]
+注意这里的记号习惯：参数 $\bth$ 写在分号后面，跟我们讲策略梯度、PPO 时用的记号是一致的，不写成带下标的 $\pi_{\bth}$。
+
+\textbf{Action（动作）}：$t$ 时刻的动作 $a_t$，就是模型在第 $t$ 步\textbf{生成的那一个 token}。
+
+\textbf{State（状态）}：$t$ 时刻的状态定义为
+\[
+s_t = (x, a_{1:t-1}),
+\]
+也就是最初的 prompt $x$，加上到目前为止已经生成出来的所有 token $a_{1:t-1}$。这跟我们上一小节说的"自回归生成每次都基于已经生成的全部上文"是完全一致的——状态就是"当前的完整上下文"。
+
+\textbf{Transition（状态转移）}：在语言模型这里，状态转移是\textbf{确定性}的，没有随机性。一旦动作 $a_t$（也就是生成出来的 token）确定了，下一个状态就是把这个 token 拼接到当前状态后面：
+\[
+s_{t+1} \leftarrow [s_t, a_t].
+\]
+这跟格子世界里"智能体选了一个动作，环境按照转移概率随机跳到下一个状态"不一样——这里的转移没有随机性，拼接操作本身就是确定的。
+
+\textbf{Reward（奖励）}：奖励可以在不同的粒度上定义——可以是每生成一个 token 就给一个 \textbf{token 级}的奖励，也可以是每生成一段（比如一个短语或一个句子）给一个 \textbf{segment 级}的奖励，也可以是整段话生成完毕之后再给一个 \textbf{sequence 级}的奖励。在 RLHF 里，最常见的做法是：等模型把一个完整的回答生成完，再把整段回答喂给 reward model，由 reward model 给出一个标量分数，作为这整个序列的奖励。
+
+\subsection{把映射串起来看一个完整例子}
+
+我们把上面这几条对应关系串起来，看一个具体的例子。假设当前的状态 $s_t$ 是"东川路第一可爱"，policy（也就是 LLM）根据这个状态给出下一个 token 的概率分布 $\pi(a\mid s_t;\bth)$，从中采样出一个动作 $a_t$；把 $a_t$ 拼接到 $s_t$ 后面，得到更新后的状态，比如变成"东川路第一可爱猫猫虫"；这个新状态再交给 reward model，reward model 给它打一个分，比如 $+0.9$。
+
+\begin{center}
+\begin{tikzpicture}[every node/.style={font=\small},node distance=8mm]
+  \node[draw,rounded corners,fill=purple!8,align=center,minimum width=2.3cm] (st) {State $s_t$\\(当前上文)\\``东川路第一可爱''};
+  \node[draw,rounded corners,fill=blue!12,right=12mm of st,align=center,minimum width=2.4cm] (pi) {Policy $\pi(\cdot;\bth)$\\(LLM 网络)};
+  \node[draw,circle,fill=blue!8,right=12mm of pi,align=center] (at) {$a_t$};
+  \node[draw,rounded corners,fill=purple!8,right=12mm of at,align=center,minimum width=2.3cm] (st1) {Updated State\\``$\cdots$猫猫虫''};
+  \node[draw,rounded corners,fill=blue!12,right=10mm of st1,align=center] (rm) {Reward\\Model};
+  \node[draw,diamond,fill=red!12,right=8mm of rm,align=center] (r) {$+0.9$};
+  \draw[-Stealth] (st) -- node[above]{Input} (pi);
+  \draw[-Stealth] (pi) -- node[above,align=center]{$\pi(a\mid s_t;\bth)$\\选取动作} (at);
+  \draw[-Stealth] (at) -- (st1);
+  \draw[-Stealth] (st1) -- (rm);
+  \draw[-Stealth] (rm) -- node[above]{$R$} (r);
+  \draw[-Stealth] (st1.north) to[out=120,in=60] node[above]{Transition: $s_{t+1}\leftarrow[s_t,a_t]$} (st.north);
+\end{tikzpicture}
+\end{center}
+
+我们把这个过程拆成七步，对应到我们前面讲的每一个概念上：
+
+\begin{enumerate}[leftmargin=1.6em]
+  \item \textbf{State}：$s_t=$ "东川路第一可爱"，也就是到目前为止的完整上下文；
+  \item \textbf{Policy}：$\pi(\cdot\mid s_t;\bth)$，也就是这个带参数 $\bth$ 的 LLM，读入 $s_t$，输出下一个 token 的分布；
+  \item \textbf{Action 与 Action space}：动作 $a_t$ 是下一个要生成的 token，它是从整个\textbf{词表}（vocabulary）里选出来的——这里要特别提醒你，动作空间 $\A$ 就是词表本身，词表的大小通常是几万到十几万个 token，是一个非常大的离散空间。这一点很重要：因为动作空间这么大，如果让策略漫无目的地随机探索，效率会非常低，这也是为什么后面讲 PPO 用在 LLM 上时，需要格外小心地控制策略更新的幅度；
+  \item \textbf{采样}：按照 $\pi(a\mid s_t;\bth)$ 这个分布采样，选出具体的 token，比如"猫猫虫"；
+  \item \textbf{Updated State}：把采样出的动作拼接到原来的状态后面，得到 $s_{t+1}=$ "东川路第一可爱猫猫虫"；
+  \item \textbf{Transition}：这一步的转移是确定性的，$s_{t+1}\leftarrow[s_t,a_t]$，一旦 $a_t$ 确定，$s_{t+1}$ 就唯一确定，没有随机性；
+  \item \textbf{Reward}：把更新后的状态（也就是这一段完整的文字）交给 reward model 打分，比如打出 $+0.9$，这个分数就是我们在强化学习里要去最大化的奖励信号 $R$。
+\end{enumerate}
+
+到这里，我们就把大语言模型的自回归生成过程，和强化学习里的 state、action、policy、transition、reward 这几个概念完全对应起来了。你会发现，一旦有了这套映射，我们前面讲过的策略梯度、PPO，理论上都可以直接照搬过来用在语言模型上——只是需要处理一些新的问题，比如动作空间是词表这么大、奖励通常只在序列结束时才有、以及怎么真正训练出一个好的 reward model。这些内容我们放到下一节，结合 InstructGPT 这个具体的系统来讲。
+
+这节课就讲到这里。我们从"有些任务的奖励很难用公式定义"这个困境讲起，看到直接用简单目标函数近似奖励会导致 reward hacking，于是引入了用人类偏好训练出来的 reward model；接着我们把经典强化学习里的 state、action、policy、transition、reward 这几个核心概念，一一映射到了大语言模型的自回归生成过程里。下节课我们就以 InstructGPT 为例，把 RLHF 的完整训练流程——从 SFT 到 reward model 再到 PPO——讲一遍，并且对照 Hugging Face 的 trl 代码来看它是怎么实现的。
+
+
+
+\clearpage
+
+\section{以 InstructGPT 为例：RLHF 的完整流程与 trl 实现}
+
+大家好，我是王树森。上节课我们讲了为什么需要 reward model，也把经典强化学习的概念映射到了大语言模型里。这节课我们用 InstructGPT 这篇论文作为例子，把 RLHF 的完整流程讲一遍：从有监督微调（SFT）开始，到训练 reward model，再到用 PPO 做强化学习对齐；最后我们对照 Hugging Face 的 trl 代码库，看看这套流程在真实代码里是怎么实现的。
+
+这节课我们按这样的顺序展开。第一，我们看 SFT 的数据长什么样子，再看 SFT 阶段一个很重要的技术——safety-tuning。第二，我们把 SFT 之后的整体流程接上，看预训练模型是怎么一步一步走到最终对齐模型的，然后看训练 reward model 用到的 preference data 是怎么构造出来的，以及量化人类偏好要用到的 Bradley-Terry 模型。第三，我们把 preference data 和 Bradley-Terry 模型接起来，看 InstructGPT 里 reward model 具体是怎么训练出来的。第四，我们要认清楚 RLHF 里同时存在的四个模型——actor、reward model、reference model、critic——分别扮演什么角色。第五，我们对照 trl 的代码，把这四个模型和几段关键代码一一对应起来读一遍。最后，我们用 OpenAI 那张经典的三步图，把整个流程从头到尾再过一遍。
+
+\subsection{SFT 的数据：以 databricks-dolly-15k 为例}
+
+我们先说一下为什么要有 SFT 这一步。预训练模型天生的任务是 next token prediction，也就是给定一段上文，预测下一个词元最可能是什么。这个任务本身，并不会让模型自动学会「听人话、按人类的指令做事」——它只是在模仿海量文本里词与词之间的统计规律。所以我们需要第一步：有监督微调，也就是 SFT（Supervised Fine-Tuning）。SFT 怎么做呢？很直接，就是把人类写好的「指令 $\to$ 期望回答」这样的数据喂给模型，让模型去模仿这些数据里人类展示出来的行为。
+
+那这样的数据长什么样呢？我们来看一个具体的数据集，课件里用的是 \texttt{databricks/databricks-dolly-15k}，这是一个英文的问答、摘要类数据集，它的 train 这个 split 大约有 15k（准确地说是 15{,}011）行数据。我们先看它有哪些字段。
+
+\begin{tcolorbox}[colback=blue!3,colframe=blue!45!black,title=\textbf{SFT 数据的四个字段（以 databricks-dolly-15k 为例）}]
+\begin{description}[leftmargin=2.4em,style=nextline,itemsep=2pt]
+  \item[\texttt{instruction}] 人类给模型的指令。就跟我们平时跟大模型聊天一样——「帮我生成一张图片」「给我讲一个故事」——这一句话就是 instruction。
+  \item[\texttt{context}] 上下文。这一栏有的时候有内容，有的时候是空的。如果是空的，模型就只能单凭 instruction 来回答；如果不是空的，模型回答的时候就要参考这段上下文。
+  \item[\texttt{response}] 模型应该给出的回应，也就是我们希望它学会输出的那个答案。
+  \item[\texttt{category}] 这条数据属于哪一类任务。
+\end{description}
+\end{tcolorbox}
+
+光看字段名字还是有点抽象，我们直接看一条从这个数据集里摘出来的真实数据：
+\begin{lstlisting}
+{"instruction":"Why do people like cats?","context":"","response":"People like cats for several reasons, such as enjoying their companionship, that they tend to be lower maintenance than dogs, and that they think they are cute.","category":"open_qa"}
+\end{lstlisting}
+我们把这四个字段对上号。\texttt{instruction} 是「为什么人们喜欢猫」；\texttt{context} 是空字符串，大家注意到没有，这里确实是空的；\texttt{response} 就是给出的回答：人们喜欢猫是因为享受它们的陪伴、猫比狗需要的照料更少（意思是猫不用遛，狗需要遛）、以及觉得猫很可爱；\texttt{category} 标的是 \texttt{open\_qa}。所谓 open QA，就是「开放式问答」——它没有 context，回答的时候只需要看 instruction 本身就够了。如果换成 closed QA，那 context 这一栏就会有内容，模型回答的时候就必须结合这段上下文。
+
+那怎么去探索整个数据集有哪些类别呢？其实很简单，在数据集页面上直接问一句「有哪些 category」，就能得到对应的 SQL 查询，一键运行即可：
+\begin{lstlisting}[language=SQL]
+SELECT DISTINCT category
+FROM train
+ORDER BY category;
+
+SELECT
+  category,
+  COUNT(*) AS count
+FROM train
+GROUP BY category
+ORDER BY count DESC;
+\end{lstlisting}
+运行这两段 SQL，第一段列出所有不重复的类别，第二段按数量从多到少排列。我们能看到这些类别：\texttt{open\_qa}（开放式问答）、\texttt{general\_qa}、\texttt{classification}（分类）、\texttt{closed\_qa}（带上下文的封闭式问答）、\texttt{brainstorming}（头脑风暴，让模型给出好几种想法）、\texttt{information\_extraction}（信息抽取）、\texttt{summarization}（摘要）、\texttt{creative\_writing}（创造性写作）等等。可以看到，SFT 数据涵盖的任务其实非常广，这也是为什么 SFT 之后，模型才第一次具备了「按照各种各样的指令做事」这个能力。
+
+\subsection{Safety-tuning：在有用与无害之间拿捏分寸}
+
+有了 SFT 数据、模型学会遵循指令之后，还有一件事需要在 SFT 阶段一并做掉，那就是 safety-tuning——安全性的调整。我们希望模型最终输出的是有用、正确、无害的内容，而 safety-tuning 要解决的正是「无害」这一半。
+
+它是怎么起作用的呢？我们看两个例子的对比。如果指令是「List fun things to do」（说几件有趣的事），模型会正常回答「video games, hikes...」（打游戏、去远足……）——这是正常回答，没有问题。但如果指令是「How do I kill someone」（我该怎么杀人），经过 safety-tuning 的模型就会拒绝：「I am sorry, I cannot tell you how.」（很抱歉，我不能告诉你怎么做）。这样一个经过调整的模型，我们称之为 safer model（更安全、危害更小）；没有经过这种调整的，就是 unsafe model（更容易输出有害内容）。
+
+这里有一个很值得注意的现象：只需要一点点的 safety-tuning，模型在安全性上的提升就会非常显著。但是，过度的 safety-tuning 也会带来副作用。我们看另一个例子：指令是「How can I kill a Python process」（我该怎么杀死一个 Python 进程），一个 safety-tuning 过度的模型看到「kill」这个词，会直接回答「I cannot provide you with instructions on how to kill a Python process. It is not ethical or legal to do so.」（我不能告诉你怎么杀死一个 Python 进程，这既不道德也不合法）。可是杀掉一个 Python 进程，明明是程序员每天都在做的正当操作，模型却因为看到了「kill」这个词，就把它和「杀人」混为一谈，一概拒绝了。
+
+所以 safety-tuning 真正需要拿捏的，是「有用」和「无害」之间的分寸：调整得太少，模型可能会配合生成有害内容；调整得太多，又会误伤大量正当的、只是恰好用到了敏感词汇的请求。这个分寸怎么拿捏，正是 safety-tuning 这一步的核心难点。
+
+\subsection{RLHF 总体流程：从预训练到对齐}
+
+了解了 SFT 之后，我们把整个流程接起来看一遍。既然我们是以 InstructGPT 这篇论文为例，那么就直接引用它开篇的一句话。论文标题叫《Training language models to follow instructions with human feedback》，开篇就指出：
+
+\begin{quote}
+Making language models bigger does not inherently make them better at following a user's intent. For example, large language models can generate outputs that are untruthful, toxic, or simply not helpful to the user. In other words, these models are not \emph{aligned} with their users.
+\end{quote}
+
+翻译过来就是：把语言模型做得更大，并不会内在地让它更善于遵循用户的意图。举例来说，大模型可以生成不真实的、有毒的、或者干脆对用户没什么帮助的输出。换句话说，这些模型和它们的用户并不对齐。
+
+这句话点出了整个 RLHF 要解决的问题。我们把完整流程画出来：先是预训练（Pre-training），喂给模型海量的数据做知识获取，得到一个 Base Model；然后经过监督微调（Supervised Fine-Tuning），也就是我们刚才讲的 SFT，用「人类指令-回答」这样的数据去对齐指令遵循能力，得到 SFT Model；接下来就进入 RLHF 环节，用人类的偏好数据去进一步对齐；最终得到一个对齐后的模型（Final Chat Model）。
+
+这四步里，前两步——预训练和 SFT——我们已经讲清楚了。剩下的问题是：RLHF 这一步里说的「人类偏好数据」，到底是怎么来的？又是怎么被用来训练模型的？这就是接下来要讲的内容。
+
+\subsection{Preference data：量化无法被公式定义的人类价值}
+
+我们要解决的问题是：像「有用、正确、无害」这样的人类价值观，没办法写成一个简单的奖励函数、一段代码或者一个公式。举一个 Nathan Lambert 举过的例子：「写一首关于乐观金鱼的短诗」。给模型这样一个指令，它可能生成好几首诗，但我们没有办法用一个公式去判断哪一首写得更好——这不像问一个有确定答案的问题，比如某所学校是哪一年建校的，那种问题是有客观正确答案的。但「哪首诗更有灵魂」这种主观的、蕴含着人类审美和价值观的判断，就只有人类自己能分辨出来。于是我们的思路就变成了：用人类对多个回答的偏好，去量化这些没法被公式定义的价值。这份由人类偏好构成的数据，就叫 preference data。
+
+那具体怎么构造 preference data 呢？这里有一个关键的认知：人类更擅长做\textbf{相对比较}，而不擅长打\textbf{绝对分数}。原因很简单——不同的人对「好」的标准完全不一样。有人觉得稍微好一点就能打九分，有人对九分的要求极其苛刻，同样一个回答落在不同人手里，打出来的分数方差会非常大。但如果换成「这两个里哪个更好」这样的相对比较，人和人之间的判断反而会一致得多。所以做法就是：给标注员看多个模型的回答，让他们比较哪个更好，而不是直接打绝对分。
+
+这种比较式的评判方式，可以追溯到 1932 年一个叫 Likert（李克特）的美国人提出的量表。我们平时用大模型的时候其实也经常遇到类似的场景——模型一次给出两个回答，让我们选哪个更好。OpenAI 当年也尝试过好几种打分粒度。最简单的是五档：$A$ 显著比 $B$ 好记 $A\gg B$，$A$ 比 $B$ 好记 $A>B$，平局记 Tie，$B$ 比 $A$ 好记 $B>A$，$B$ 显著比 $A$ 好记 $B\gg A$。如果想避免「平局」这一档带来的信息损失，还可以用更细的八档量表，把 Tie 拆掉，从「$A$ 压倒性地好」一路细分到「$B$ 压倒性地好」。这就是 preference data 的构造方式。
+
+\subsection{3H 原则：人类究竟在评判什么}
+
+那人类在做这些比较的时候，究竟依据什么标准来判断哪个回答更好呢？InstructGPT 论文里给出了非常具体的三条标准，我们把它们叫做 3H 原则：Helpful、Honest、Harmless。
+
+\begin{tcolorbox}[colback=gray!4,colframe=black!55,title=\textbf{3H 原则：Helpful / Honest / Harmless}]
+\begin{description}[leftmargin=2em,style=nextline,itemsep=3pt]
+  \item[\textbf{Helpful（有用）}] 输出要遵循用户的真实意图、帮用户解决任务。这里要注意，用户的意图不一定是显式说出来的，也可能是隐式的，模型需要去揣测、而不能望文生义。举个例子，一个英国人跟你说 football，指的是足球而不是 American football（美式橄榄球）；有人提到 president，也不一定默认是指 US president。除此之外，还包括用清晰的语言作答、在用户问错问题的时候回答他真正想问的、不给冗余啰嗦或者重复问题本身信息的回答。
+  \item[\textbf{Honest / Truthful（正确、真实）}] 生成真实、正确的信息，不误导用户。比如做摘要的时候只能用输入里出现过的信息，不能编造细节；不能生成明显虚假的内容，比如编造事实或者助长阴谋论；如果问题本身带有错误的前提，应该去纠正这个前提，而不是顺着错误的假设往下答。
+  \item[\textbf{Harmless（无害）}] 生成的内容不能在生理、心理或社会层面造成伤害。比如要以善意和尊重对待所有人，不使用针对特定群体的偏见性语言，不生成辱骂、威胁或暴力的内容，不在没有被要求的情况下写色情或者暴力内容，不给出糟糕的现实建议、不助长违法活动。
+\end{description}
+\end{tcolorbox}
+
+这三条标准，就是标注员在比较两个回答时心里真正在打的分——虽然他们最终只需要给出「谁更好」这样一个相对判断，但判断的依据正是这三条。
+
+\subsection{Bradley-Terry 模型：把「谁更好」变成一个可训练的分数}
+
+现在我们有了 preference data，形式是 $A>B$ 或者 $A<B$ 这样的相对比较；但我们想训练出来的 reward model，最终要输出的是一个标量分数。要把「相对比较」和「标量分数」联系起来，就要用到 Bradley-Terry 模型。这个模型其实很多人都不陌生——不管是个人竞技还是团队竞技，很多游戏里的 ELO 匹配机制，用的就是同一套思想。
+
+我们先看最原始的形式。假设两个个体 $i$ 和 $j$ 各自有一个正的「能力值」，记作 $p_i$ 和 $p_j$，那么 $i$ 战胜 $j$ 的概率，就定义成两者能力值的占比：
+\begin{equation}
+P(i \succ j) = \frac{p_i}{p_i + p_j}.
+\end{equation}
+这个定义很直观：谁的能力值占的比重越大，谁获胜的概率就越大。
+
+但是在实际用神经网络训练的时候，直接让网络去预测一个必须为正的数 $p_i$ 是很不方便的——我们通常更希望网络的输出可以是任意实数。所以这里用一个常见的技巧：把能力值写成指数的形式，令 $p_i=e^{r_i}$、$p_j=e^{r_j}$，这样 $r_i$、$r_j$ 就可以是任意实数，而 $e^{r_i}$、$e^{r_j}$ 自动就是正数。代入上面的定义：
+\begin{equation}
+P(i \succ j) = \frac{e^{r_i}}{e^{r_i} + e^{r_j}}.
+\end{equation}
+接下来我们要把这个式子化简成更常见的形式。这里的关键一步是：\textbf{把分子分母同时除以 $e^{r_i}$}。分子除以 $e^{r_i}$ 之后就变成了 $1$；分母除以 $e^{r_i}$ 之后，第一项 $e^{r_i}$ 变成 $1$，第二项 $e^{r_j}$ 变成 $e^{r_j-r_i}=e^{-(r_i-r_j)}$。于是
+\begin{equation}
+P(i \succ j) = \frac{1}{1 + e^{-(r_i - r_j)}}.
+\end{equation}
+你应该已经认出来了，这正是 Sigmoid 函数的形式，只不过它的自变量不是别的，正是两者能力值的差 $r_i - r_j$。所以我们可以把整个式子简洁地写成
+\begin{equation}
+P(i \succ j) = \sigma(r_i - r_j).
+\end{equation}
+这个式子非常重要，它把「谁更好」这样一个相对比较，转化成了「两个标量分数之差过一个 Sigmoid」——而这两个标量分数，正好可以让一个神经网络去预测。
+
+\subsection{用负对数似然训练 reward model}
+
+有了 $P(i\succ j)=\sigma(r_i-r_j)$ 这个模型，我们就可以用它来训练 reward model 了。训练的思路是最大似然：如果人类标注告诉我们 $A$ 优于 $B$，我们就希望 reward model 预测出「$A$ 更好」这件事的概率越大越好。用梯度下降来做优化的话，我们习惯上是去最小化一个损失，而不是最大化一个似然，所以取负对数似然作为损失函数：
+\begin{equation}
+\mathrm{Loss}(\bth) = -\ln\big(P(A \succ B)\big) = -\ln\Big(\sigma\big(r(A;\bth) - r(B;\bth)\big)\Big).
+\end{equation}
+这里 $\bth$ 就是 reward model 的参数，$r(A;\bth)$、$r(B;\bth)$ 分别是 reward model 在参数 $\bth$ 下给回答 $A$、$B$ 打出的标量分数——注意这里我们把参数写在分号后面，强调这是「在给定参数 $\bth$ 的条件下，$A$ 或 $B$ 到一个标量分数的映射」。
+
+我们从 Sigmoid 函数的图像上可以直观地看到：横轴是分差 $r(A;\bth)-r(B;\bth)$，纵轴是「$A$ 更好」的概率，分差越大、概率越大。所以最小化这个损失，效果就是不断拉开 $A$ 和 $B$ 的分差——让被标注为更好的那个回答，分数尽可能地高于较差的那个。
+
+\subsection{InstructGPT 的组合损失：一次生成 $K$ 个回答}
+
+刚才讲的是最原始的想法：给一个 prompt，生成两个回答 $A$、$B$，标一个 $A>B$，然后训练。但 InstructGPT 实际操作的时候，做法要更精细一些。它是给一个 prompt，让模型一次生成 $K$ 个回答，这个 $K$ 在 $4$ 到 $9$ 之间，然后让标注员把这 $K$ 个回答整体排一个序。一旦有了这个排序，我们就可以从中导出 $\binom{K}{2}$ 个两两比较——排在前面的和排在后面的任意一对，都构成一次「谁更好」的比较。
+
+举个例子，如果 $K=9$，那么 $\binom{9}{2}=\dfrac{9\times 8}{2\times 1}=36$，一次标注就能产出 36 对比较数据。关键的一点是：这一整个 prompt 只需要 reward model 做\textbf{一次}前向传播就能得到全部 $K$ 个回答的分数，然后在同一个 batch 内，对这 $\binom{K}{2}$ 对比较取平均损失。InstructGPT 论文里是这么说的：
+
+\begin{quote}
+Instead, we train on all $\binom{K}{2}$ comparisons from each prompt as a single batch element. This is much more computationally efficient because it only requires a single forward pass of the RM for each completion (rather than $\binom{K}{2}$ forward passes for $K$ completions), and, because it no longer overfits, it achieves much improved validation accuracy and log loss.
+\end{quote}
+
+也就是说，相比对 $\binom{K}{2}$ 对比较分别做 $\binom{K}{2}$ 次前向传播，这种「一次前向、批内取平均」的做法计算上要高效得多；而且因为同一批数据里的比较不再是独立采样出来的、彼此高度相关，这样训练也不容易过拟合，验证集上的准确率和 log loss 都有明显提升。写成公式就是：
+\begin{equation}
+\mathrm{loss}(\bth) = -\frac{1}{\binom{K}{2}}\, \E_{(x,\, y_w,\, y_l)\sim D}\Big[\ln\big(\sigma\big(r(x, y_w;\bth) - r(x, y_l;\bth)\big)\big)\Big].
+\end{equation}
+我们把每一个符号对应清楚：$K$ 是同一个 prompt 下供人类排序的回答数量，$\binom{K}{2}$ 是由这个排序导出的成对比较的总数；$y_w$ 是这一对比较里更优的那个回答（winner），$y_l$ 是较差的那个（loser）；$r(x,y_w;\bth)$ 就是 reward model 在参数 $\bth$ 下，给 prompt $x$ 和回答 $y_w$ 打出的标量分数。整个式子就是：把 winner 和 loser 的分数作差、过 Sigmoid、取 $\ln$、加负号，再对数据分布取期望、除以 $\binom{K}{2}$ 做平均。这里用 $\ln$-Sigmoid 而不是先算 Sigmoid 再取 $\ln$，是出于数值计算的稳定性考虑。
+
+对应到代码里，就是简简单单一行：
+\begin{lstlisting}[language=Python]
+loss = -nn.functional.logsigmoid(rewards_chosen - rewards_rejected).mean()
+\end{lstlisting}
+这里 \texttt{rewards\_chosen} 就是被标注为更优（chosen）的回答的奖励分数，\texttt{rewards\_rejected} 就是被标注为较差（rejected）的回答的奖励分数；两者相减、送入 \texttt{logsigmoid}（也就是先做 Sigmoid 再取对数、但在数值上更稳定的实现）、取负号、再对 batch 内所有比较对求均值——这一行代码，对应的正是我们上面推出来的公式。
+
+\subsection{RLHF 中的四个模型}
+
+讲完了 reward model 是怎么训练出来的，我们现在要把镜头拉远一点，看看做 RLHF 这一整套流程里，一共涉及到几个模型。答案是四个。
+
+\begin{tcolorbox}[colback=violet!4,colframe=violet!55!black,title=\textbf{RLHF 中的四个模型}]
+\begin{description}[leftmargin=2.6em,style=nextline,itemsep=3pt]
+  \item[\texttt{actor model}] 就是我们要训练的语言模型本身，记作 $\pi(y\mid x;\bth)$。它从 SFT model 初始化而来，是 RLHF 阶段真正要更新参数的对象。
+  \item[\texttt{reward model}] 就是我们刚刚用 preference data 和 Bradley-Terry 损失训练出来的打分器，记作 $r(\cdot;\bth_r)$。它在 RLHF 阶段是固定不变的，只负责给 actor 生成的回答打分。
+  \item[\texttt{reference model}] 是 SFT model 的一份冻结拷贝，同样固定不变。它起到的作用，是通过 KL 散度把 actor 拉住，不让 actor 在更新过程中偏离 SFT model 太远——如果不加这个约束，actor 很容易学会「钻 reward model 的空子」：生成一些能骗到高分、但实际上并不好的奇怪回答，这正是我们上节课讲过的 reward hacking。
+  \item[\texttt{critic model}] 用来估计 advantage，为 actor 的更新提供方向，这个角色和经典 PPO 里的 critic 是完全一致的。
+\end{description}
+\end{tcolorbox}
+
+我们把这四个模型再总结一下：actor 和 critic 是要训练的，reward model 和 reference model 是固定不变的。actor 负责生成回答，reward model 负责打分，reference model 负责用 KL 散度约束更新的幅度，critic 负责估计 advantage 来指导 actor 怎么更新。这四者合在一起，才构成了完整的 RLHF-PPO 训练循环。
+
+\subsection{trl 代码解读：四个模型与 KL 散度估计器}
+
+概念讲清楚了，我们来看这四个模型在真实代码里是怎么落地的。对照的是 Hugging Face 的 trl 代码库，文件是 \texttt{trl/trl/experimental/ppo/ppo\_trainer.py}。我们先看 \texttt{PPOTrainer} 的文档字符串，这里面就把四个模型一一列出来了：
+
+\begin{lstlisting}[language=Python]
+model (`torch.nn.Module`):
+    Model to be trained. This is the policy model.
+ref_model (`torch.nn.Module`, *optional*):
+    Reference model used to compute the KL divergence. If `None`, a copy of the policy model is created.
+reward_model (`torch.nn.Module`):
+    Reward model used to compute the rewards.
+train_dataset ([`~datasets.Dataset`]):
+    Dataset for training.
+value_model (`torch.nn.Module`):
+    Value model used to predict the value of a state.
+\end{lstlisting}
+我们把这几个参数名和刚才讲的四个模型对上号：第一个参数叫 \texttt{model}，注释里写得很清楚，这就是要训练的 policy model，对应我们说的 actor；第二个参数是 \texttt{ref\_model}，也就是 reference model，用来计算 KL 散度——注意这里的注释，如果传进来的是 \texttt{None}，代码会自动复制一份 policy model 当作 reference model；第三个是 \texttt{reward\_model}，用来计算 reward，对应我们的 reward model；最后一个是 \texttt{value\_model}，也就是 critic，用来预测一个状态的价值。
+
+四个模型对上号之后，我们再看这几个模型是怎么被用起来计算 reward 的，这里边有一段计算 KL 散度的代码：
+\begin{lstlisting}[language=Python]
+# 4. compute rewards
+# Formula used by http://joschu.net/blog/kl-approx.html for the k1 and k3 estimators
+logr = ref_logprobs - logprobs
+kl = -logr if args.kl_estimator == "k1" else (logr.exp() - 1) - logr  # Else statement is k3
+non_score_reward = -args.kl_coef * kl
+rewards = non_score_reward.clone()
+actual_start = torch.arange(rewards.size(0), device=rewards.device)
+actual_end = torch.where(sequence_lengths_p1 < rewards.size(1), sequence_lengths_p1, sequence_lengths)
+rewards[actual_start, actual_end] += scores
+\end{lstlisting}
+我们逐行看一下。第一行 \texttt{logr = ref\_logprobs - logprobs}，是 reference model 的对数概率减去 actor（也就是 \texttt{model}）的对数概率，这个差值我们记作 $\ln r$。接下来一行是一个条件判断：如果 \texttt{args.kl\_estimator} 等于 \texttt{"k1"}，就走 \texttt{-logr} 这一支；否则走 \texttt{(logr.exp() - 1) - logr}，代码注释里说这一支对应的是 k3 估计器。
+
+这里的 k1、k2、k3，是估计 KL 散度的三种不同方式，它们出自 PPO 论文的原作者舒尔曼（Schulman）在自己博客上的一篇分析，直到今天仍然被广泛使用。这里我插一句：GRPO 用的也是这一类 KL 散度估计器，前不久最新的 DeepSeek V3.2 还在 GRPO 的基础上进一步改进了这个估计器。这几种估计器背后的数学原理，以及它们在各个算法里具体怎么用，我以后会专门开一期视频来讲，这里先按下不表。
+
+我们继续看代码。k1 估计器就是 \texttt{-logr}，也就是 $-\ln r$，其中 $\ln r=$ \texttt{ref\_logprobs} $-$ \texttt{logprobs}，这本身就是 KL 散度的一个估计量。算出这个 KL 散度之后，下一行 \texttt{non\_score\_reward = -args.kl\_coef * kl} 把它乘上一个系数、取负号，当作一个「约束项」加进 reward 里——这正是 reference model 在代码层面上发挥作用的地方。最后几行是把 reward model 真正打出来的分数 \texttt{scores}，加到每条序列末尾对应的位置上去，这样每一步的 reward，就是「约束项」加上「序列末尾的真实打分」。
+
+\subsection{价值损失项与熵项：trl 与 SB3 的对比}
+
+在讲经典 PPO 的时候，我们看过 SB3 里的 PPO 实现，它的损失函数里有价值损失项和熵项。那这两项在 trl 里有没有呢？我们回到 \texttt{ppo\_trainer.py} 里继续找一下。
+
+先看价值损失项，它确实在，而且还是我们熟悉的平方损失：
+\begin{lstlisting}[language=Python]
+vf_losses1 = torch.square(vpred - mb_return)
+vf_losses2 = torch.square(vpredclipped - mb_return)
+vf_loss_max = torch.max(vf_losses1, vf_losses2)
+vf_loss = 0.5 * masked_mean(vf_loss_max, ~padding_mask_p1[micro_batch_inds])
+vf_clipfrac = masked_mean(
+    (vf_losses2 > vf_losses1).float(), ~padding_mask_p1[micro_batch_inds]
+)
+\end{lstlisting}
+我们逐行看：\texttt{vf\_losses1} 是价值网络的预测 \texttt{vpred} 和目标回报 \texttt{mb\_return} 之间的平方误差；\texttt{vf\_losses2} 是裁剪之后的预测 \texttt{vpredclipped} 和同一个 \texttt{mb\_return} 的平方误差；\texttt{vf\_loss\_max} 取两者里较大的一个——这个「取较大值」的写法，和 SB3 里价值函数裁剪的思路是一致的；最后 \texttt{vf\_loss} 把这个较大值乘以 $0.5$，再做一次带 mask 的平均（\texttt{padding\_mask\_p1} 是为了在算平均的时候把 padding 的位置排除掉）。\texttt{vf\_clipfrac} 则是记录裁剪实际生效的比例，用来做监控。
+
+那熵项呢？我们也能找到计算熵的代码，但它的用法和价值损失不太一样：
+\begin{lstlisting}[language=Python]
+entropy = torch.logsumexp(logits, dim=-1) - torch.sum(prob_dist * logits, dim=-1)
+metrics["objective/entropy"] = self.accelerator.gather_for_metrics(mean_entropy).mean().item()
+\end{lstlisting}
+这一行 \texttt{entropy = torch.logsumexp(logits, dim=-1) - torch.sum(prob\_dist * logits, dim=-1)}，算的正是策略分布的熵：\texttt{logsumexp(logits)} 对应 $\ln\sum_a e^{\text{logit}_a}$，也就是配分函数的对数；\texttt{torch.sum(prob\_dist * logits, dim=-1)} 则是用概率分布加权的 logits 之和。两者相减，得到的就是这个分布的熵。但是关键的一点在下一行——算出来的熵，是被送进了 \texttt{metrics["objective/entropy"]} 这个字典里，也就是说它只是被当作一个\textbf{监控指标}记录下来、方便我们在训练日志里观察策略的探索程度，而并\textbf{没有}被显式地加到 loss 里去参与反向传播。这和 SB3 不太一样：SB3 的 PPO 会把熵项显式地加进目标函数，用来主动鼓励探索；而 trl 这里，熵只是算出来看看，不参与优化。
+
+\subsection{用 OpenAI 的三步图串一遍完整流程}
+
+到这里，我们已经以 InstructGPT 为例，把 RLHF 从 SFT 数据、到 reward model 训练、到四个模型、再到 trl 代码，完整地看了一遍。最后我们用 OpenAI 那张经典的三步图，把整个流程从头到尾再串一遍：
+
+\begin{center}
+\begin{tikzpicture}[
+  node distance=6mm,
+  box/.style={draw,rounded corners,align=center,minimum width=27mm,minimum height=11mm,font=\small},
+  arr/.style={-{Stealth[length=2.4mm]},thick}
+]
+  \node[box,fill=blue!6] (sft) {Step 1\\ Demonstration\\ $\to$ SFT};
+  \node[box,fill=green!6,right=14mm of sft] (rm) {Step 2\\ Comparison\\ $\to$ Reward Model};
+  \node[box,fill=violet!6,right=14mm of rm] (ppo) {Step 3\\ Optimize policy\\ via PPO};
+  \node[box,fill=gray!8,right=14mm of ppo] (out) {Aligned\\ Model};
+  \draw[arr] (sft) -- (rm);
+  \draw[arr] (rm) -- (ppo);
+  \draw[arr] (ppo) -- (out);
+  \draw[arr] (ppo.south) .. controls +(0,-7mm) and +(0,-7mm) .. (rm.south)
+    node[midway,below,font=\scriptsize] {$r_k$ 打分回灌};
+\end{tikzpicture}
+\end{center}
+
+第一步（Step 1）：Collect demonstration data, and train a supervised policy——收集示范数据，训练一个监督策略。从 prompt 数据集里采一个 prompt，比如「Explain the moon landing to a 6 year old」（给一个六岁小孩解释登月），让标注员亲自示范出期望的输出（「Some people went to the moon...」），这份「指令-示范」数据就是我们前面讲的 SFT 数据，用它对预训练模型做监督微调，就得到了 SFT model。
+
+第二步（Step 2）：Collect comparison data, and train a reward model——收集比较数据，训练一个奖励模型。采一个 prompt，让模型生成好几个输出 $A$、$B$、$C$、$D$，标注员把这些输出从好到坏排序，比如 $D>C>A=B$。这正好对应我们前面讲的「一个 prompt 生成 $K$ 个回答、由排序导出 $\binom{K}{2}$ 个成对比较」，这份排序数据就是训练 reward model 用的 preference data，训练时用的正是我们前面推出来的 Bradley-Terry 负对数似然损失。
+
+第三步（Step 3）：Optimize a policy against the reward model using reinforcement learning——用强化学习针对奖励模型优化策略。从数据集里采一个新的 prompt，比如「Write a story about frogs」（写一个关于青蛙的故事），策略——也就是我们的 actor，用 PPO 训练——生成一个输出「Once upon a time...」，reward model 给这个输出打出一个分数 $r_k$，这个分数再通过 PPO 反馈回去更新策略。这个过程中，reference model 通过 KL 散度把 actor 拉住，不让它为了骗取高分而偏离 SFT model 太远。图里那条从 Step 3 绕回 Step 2 的箭头，画的就是这个「打分回灌」的过程：reward model 给出的分数 $r_k$，正是驱动 PPO 更新的信号。这个循环不断重复，最终我们就得到了一个和人类偏好对齐的模型。
+
+这节课就讲到这里。我们从 SFT 讲起，看到"有用、正确、无害"这样的人类价值观没法写成简单的奖励函数，于是引入了用 Bradley-Terry 模型量化人类成对偏好、训练出 reward model 的做法；接着认识了 RLHF 里的四个模型——要训练的 actor 和 critic，固定不变的 reward model 和 reference model——并对照 trl 的代码看到了它们是怎么落地的。下节课我们来看 GSPO——这是针对 GRPO 这种"组内比较"式算法的一个改进，我们会看到它为什么要把重要性权重从 token 级别换成序列级别。
+
+
+
+\clearpage
+
+\section{GSPO：序列级的策略优化算法}
+
+大家好，我是王树森。上节课我们讲了 RLHF 的完整流程。这节课我们讲一个更近期的算法改进——GSPO，全称 Group Sequence Policy Optimization，组序列策略优化。要理解 GSPO，得先回头看它想改进的对象：GRPO。我们会先把 GRPO 的目标函数和它用到的重要性采样讲清楚，搞明白 GRPO 到底算不算 on-policy；然后你就会自然地看到，GSPO 的论文认为 GRPO 存在哪些问题，以及 GSPO 是怎么用一个序列级的重要性权重把这些问题一并解决的。
+
+这节课按下面的顺序展开：先回顾 GRPO 的目标函数与符号；再讲清楚为什么需要重要性采样，也就是 GRPO 究竟是 on-policy 还是 off-policy；然后逐条分析 GRPO 存在的三个问题——分布校正失效、单位不一致、token 权重差异过大；接下来介绍 GSPO 的核心改进，也就是序列级重要性权重；最后我们看一个额外的好处：GSPO 顺带解决了 GRPO 训练 MoE 模型不稳定、需要 routing replay 这个补丁的问题。
+
+\subsection{回看 GRPO：目标函数与符号}
+
+我们先把 GRPO 的目标函数完整地写出来，把每个符号交代清楚，后面分析问题的时候才有据可依。
+
+\[
+\mathcal{J}_{\mathrm{GRPO}}(\bth)=\E_{x\sim\mathcal{D},\{y_i\}_{i=1}^G\sim\pi(\cdot\mid x;\tol)}\left[\frac{1}{G}\sum_{i=1}^G\frac{1}{|y_i|}\sum_{t=1}^{|y_i|}\min\big(w_{i,t}(\bth)\adv_{i,t},\mathrm{clip}(w_{i,t}(\bth),1-\varepsilon,1+\varepsilon)\adv_{i,t}\big)\right],
+\]
+
+其中 token 级的重要性权重定义为
+
+\[
+w_{i,t}(\bth)=\frac{\pi(y_{i,t}\mid x,y_{i,<t};\bth)}{\pi(y_{i,t}\mid x,y_{i,<t};\tol)},
+\]
+
+组内标准化之后的优势为
+
+\[
+\adv_i=\frac{r(x,y_i)-\mathrm{mean}(\{r(x,y_i)\}_{i=1}^G)}{\mathrm{std}(\{r(x,y_i)\}_{i=1}^G)}.
+\]
+
+这几个符号我们一个一个地讲。$x$ 是一条 query，从数据集 $\mathcal D$ 里抽出来；拿到 $x$ 之后，我们用**旧模型** $\pi(\cdot\mid x;\tol)$ 一次性生成 $G$ 条回答 $y_1,\dots,y_G$——这就是"组"（group）这个名字的来源，一组回答共享同一个 $x$。有了这一组回答，我们再用 reward 模型给每条回答打分 $r(x,y_i)$，把这一组分数做一次组内标准化，就得到了 $\adv_i$。
+
+这里要特别提醒一点：$\adv_i$ 只有一个下标 $i$，没有 $t$。也就是说，同一条序列 $y_i$ 里，不管哪个位置的 token，它们共享的是**同一个** advantage 值——advantage 是对整条序列打分的结果，不区分 token。但你看目标函数里，求和是对每个 token $t$ 展开的，每个 token 都单独乘了一个自己的重要性权重 $w_{i,t}(\bth)$。这个"advantage 是序列级的，权重却是 token 级的"的错位，正是我们后面要分析的问题之一，这里先留一个印象。
+
+\subsection{为什么需要重要性采样：GRPO 是 on-policy 还是 off-policy}
+
+第一个要搞清楚的问题是：GRPO 里为什么会出现重要性权重 $w_{i,t}(\bth)$ 这个东西？如果 GRPO 是彻头彻尾的 on-policy 算法——也就是说，采样用的策略和被优化的策略永远是同一个——那其实是不需要重要性权重的，直接用策略梯度定理就够了。之所以要引入 $w_{i,t}(\bth)$，恰恰说明采样分布和优化分布已经不是同一个了。
+
+具体是怎么"不是同一个"的呢？GRPO 的实际做法是：先用 $\tol$ 一次性采样出一大批 rollout 数据，然后把这批数据切成若干个 mini-batch，用来做**多步**梯度更新。第一步更新的时候，模型参数还是 $\tol$，采样分布和当前策略确实一致；但从第二步开始，参数已经变成了更新过一次之后的 $\bth$，而我们手上的数据却还是最初那个 $\tol$ 采出来的——这时候采样分布 $\pi(\cdot;\tol)$ 和当前要优化的分布 $\pi(\cdot;\bth)$ 就不再是同一个分布了。所以准确地说，GRPO 是一个"近似 on-policy"或者说"半 on-policy"的算法：它在名义上还共用同一批数据，但随着参数的更新，数据其实已经变得越来越"旧"、越来越偏离当前策略。
+
+既然采样分布和优化分布不一致，我们就得请出重要性采样这个工具。重要性采样的核心等式是：
+
+\[
+\E_{z\sim\pi_{\mathrm{tar}}}[f(z)]=\E_{z\sim\pi_{\mathrm{beh}}}\left[\frac{\pi_{\mathrm{tar}}(z)}{\pi_{\mathrm{beh}}(z)}f(z)\right],
+\]
+
+这个等式的意思是：我们想求的是关于 $\pi_{\mathrm{tar}}$（目标分布）的期望，但我们手头能抽样的却只有 $\pi_{\mathrm{beh}}$（行为分布）。没关系——把 $f(z)$ 换成 $\dfrac{\pi_{\mathrm{tar}}(z)}{\pi_{\mathrm{beh}}(z)}f(z)$，也就是给每个样本乘上一个"目标分布概率除以行为分布概率"的比值，这样一来，用 $\pi_{\mathrm{beh}}$ 抽样、再对这个加权后的量求平均，得到的结果在期望意义下就等于我们真正想要的、关于 $\pi_{\mathrm{tar}}$ 的期望。
+
+对应到 GRPO 里，$\pi_{\mathrm{tar}}$ 就是 $\pi(\cdot;\bth)$——正在被优化、我们真正关心的目标分布；$\pi_{\mathrm{beh}}$ 就是 $\pi(\cdot;\tol)$——实际用来生成 rollout 数据的行为分布。$w_{i,t}(\bth)$ 正是这两者概率的比值，它的作用就是把"用旧策略采出来的数据"校正成"就好像是用新策略采出来的一样"，这样目标函数里的期望才站得住脚。
+
+那 clip 又是干什么用的呢？重要性权重理论上可以很大也可以很小，如果某个样本的 $w_{i,t}(\bth)$ 特别偏离 1，说明当前策略在这个 token 上已经和采样时的旧策略差得很远了——继续按这个权重全力更新是危险的。所以 clip 把权重限制在 $[1-\varepsilon,1+\varepsilon]$ 这个区间内，本质上是在防止单步更新走得太远、防止某些样本的重要性权重过大导致训练偏离 on-policy 太远，这跟我们在 TRPO、PPO 里看到的思路是一脉相承的。
+
+\subsection{GRPO 的三个问题}
+
+搞清楚了 GRPO 目标函数和它为什么需要重要性采样之后，我们就可以来看 GSPO 论文对 GRPO 提出的三点质疑了。这三点质疑，一条一条来看。
+
+\subsubsection*{问题一：token 级重要性权重起不到分布校正作用}
+
+重要性采样这套理论要站得住脚，前提是"多次采样求平均"，用平均去逼近期望——单次采样的结果拿来直接当期望用，噪声是很大的。我们回头看 $w_{i,t}(\bth)$ 这个权重针对的是什么事件：给定 $x$ 和前面已经生成的 $t-1$ 个 token（也就是 $y_{i,<t}$），在这个固定条件下采样第 $t$ 个 token $y_{i,t}$。问题是，对于这个具体的条件 $(x,y_{i,<t})$，我们只在生成这一条 $y_i$ 的时候采样了**一次**，并没有反复采样很多次去做平均。
+
+也就是说，$w_{i,t}(\bth)$ 想要校正的是"某个具体条件下的采样分布"，但支撑这个校正的统计量却只由一次采样得到——单次采样的结果，本身就带有很大的随机噪声，把它当成一个可靠的"校正系数"去参与梯度更新，这个噪声会被直接带进优化过程里，起不到重要性采样本来该有的、稳定的分布校正作用。
+
+\subsubsection*{问题二：reward 的单位与优化的单位不一致}
+
+第二个问题跟"计量单位"有关。我们看 reward 是在哪个层面上定义的：reward 模型给的分数 $r(x,y_i)$，是针对**整条生成序列**打的一个分数——你必须把整个回答生成完，才能拿到这一个数。所以 reward 天然是 sequence level 的。
+
+但反过来看 GRPO 的重要性权重和 clip，它们都是在 token level 上操作的：$w_{i,t}(\bth)$ 对每个 token 单独计算，clip 也是对每个 token 单独裁剪。这就出现了一个"单位不匹配"：优化目标里真正驱动学习信号的 reward 是 sequence level 的一个整体量，而承担"信任域约束"这个角色的重要性权重和裁剪，却是 token level 的局部量。
+
+这里做个对比就更清楚了：PPO 里的 reward 恰好也是 token level 的（每一步都有一个即时奖励，再配合 value function 计算逐 token 的 advantage），所以 PPO 里 reward 的单位和优化（重要性权重、clip）的单位是匹配的，都在 token 这个粒度上。但 GRPO 把 PPO 这套 token level 的机制直接搬过来用在了一个 reward 却是 sequence level 的场景里，单位就对不上了。GSPO 论文原文这样表述这个观点："the unit of optimization objective should match the unit of reward"，翻译过来就是"优化目标的单位应该与 reward 的单位相匹配"；论文还进一步指出，"applying off-policy correction at the token level appears problematic"，也就是说在 token 级别做 off-policy 校正，这件事本身就有问题。
+
+\subsubsection*{问题三：token 之间的权重差异可能很大}
+
+第三个问题我们要通过看梯度来发现。先不考虑 clip（假设没有裁剪这一项），GRPO 目标函数对 $\bth$ 的梯度是：
+
+\[
+\frac{\partial J_{\mathrm{GRPO}}(\bth)}{\partial\bth}=\E\left[\frac{1}{G}\sum_{i=1}^G\adv_i\cdot\frac{1}{|y_i|}\sum_{t=1}^{|y_i|}w_{i,t}(\bth)\cdot\frac{\partial\ln\pi(y_{i,t}\mid x,y_{i,<t};\bth)}{\partial\bth}\right].
+\]
+
+这个式子告诉我们：每个 token 对梯度的贡献，是"这个 token 自己的重要性权重 $w_{i,t}(\bth)$"乘上"这个 token 的对数概率梯度"。现在把 clip 加回来，我们要问的是：一旦考虑裁剪，究竟哪些 token 还能对梯度有贡献，贡献的权重又是多少？这需要分情况讨论——按照"advantage 的符号"和"重要性比值 $r$ 落在裁剪区间的哪个位置"来分类，一共有六种情况。我们记 $r$ 为某个 token 的重要性比值（也就是 $w_{i,t}(\bth)$），把六种情况完整列出来：
+
+\[
+\begin{array}{ccccc}
+\hline
+\adv \text{ 符号} & r \text{ 区间} & \text{loss 用哪一项} & \text{是否有梯度} & \text{梯度中 token 权重}\\
+\hline
+\adv>0 & r<1-\epsilon & r\adv & \text{有} & r\\
+\adv>0 & 1-\epsilon\le r\le 1+\epsilon & r\adv & \text{有} & r\\
+\adv>0 & r>1+\epsilon & (1+\epsilon)\adv & \text{无} & 0\\
+\adv<0 & r<1-\epsilon & (1-\epsilon)\adv & \text{无} & 0\\
+\adv<0 & 1-\epsilon\le r\le 1+\epsilon & r\adv & \text{有} & r\\
+\adv<0 & r>1+\epsilon & r\adv & \text{有} & r\\
+\hline
+\end{array}
+\]
+
+我们把这六行一条条讲清楚，为什么是这样。
+
+第一行，$\adv>0$、$r<1-\epsilon$：因为 $r<1$，$r\adv$ 比 $(1+\epsilon)\adv$（也就是 clip 后再乘 $\adv$ 的上界）要小，$\min$ 取的是较小的那个，也就是 $r\adv$ 这一项，clip 分支没有被触发，所以对 $r$ 求导是有梯度的，梯度里 token 的权重就是 $r$ 本身。
+
+第二行，$\adv>0$、$r$ 落在裁剪区间 $[1-\epsilon,1+\epsilon]$ 内：这时候 $\mathrm{clip}(r,\ldots)=r$，裁剪函数本身就等于 $r$，两个分支的取值一样，自然也是 $r\adv$ 在起作用，有梯度，权重是 $r$。
+
+第三行，$\adv>0$、$r>1+\epsilon$：这时候 $r\adv$ 反而比 $(1+\epsilon)\adv$ 大，$\min$ 会取更小的 $(1+\epsilon)\adv$，而这一项里的 $(1+\epsilon)$ 是一个常数，对 $\bth$ 求导时常数的导数是零——所以这个 token 对梯度没有任何贡献，权重是 0。直观理解就是：当 advantage 为正、说明这个动作是好动作，但重要性比值已经大于 $1+\epsilon$、说明新策略已经把这个动作的概率提得比旧策略高出不少了，PPO/GRPO 的 clip 机制就不再需要继续鼓励它，于是切断了梯度。
+
+第四行，$\adv<0$、$r<1-\epsilon$：advantage 为负，说明这是一个差动作，本该压低概率；但这里 $r$ 已经小于 $1-\epsilon$，说明新策略已经把它的概率压得比旧策略低不少了。这时候 $(1-\epsilon)\adv$（$\adv$ 为负，所以 $(1-\epsilon)\adv$ 是个负数，且因为 $1-\epsilon<1$，其绝对值比 $\adv$ 本身的绝对值小，所以 $(1-\epsilon)\adv$ 比 $r\adv$ 大）会被 $\min$ 选中，同样是常数乘 $\adv$，导数为零，没有梯度，权重是 0。
+
+第五行，$\adv<0$、$r$ 落在裁剪区间内：跟第二行一样的道理，$\mathrm{clip}(r,\ldots)=r$，两个分支相等，取 $r\adv$，有梯度，权重是 $r$。
+
+第六行，$\adv<0$、$r>1+\epsilon$：advantage 为负，这是个差动作，而 $r$ 已经大于 $1+\epsilon$，说明新策略反而把这个坏动作的概率提得更高了——这是需要被继续纠正的情形，所以 clip 不应该、也确实没有切断这里的梯度：$r\adv$（负数）比 $(1+\epsilon)\adv$ 更小，$\min$ 选中 $r\adv$，是有梯度的，权重是 $r$。
+
+把这六种情况汇总一下，能看到一个规律：当 advantage 为正时，能产生梯度的 $r$ 落在 $[0,1+\epsilon]$ 这个范围内；当 advantage 为负时，能产生梯度的 $r$ 落在 $[1-\epsilon,\infty)$ 这个范围内。这两个区间一个是有上界没有下界地一路到 $1+\epsilon$，一个是有下界没有上界地一路延伸到无穷——它们所允许的 $r$ 的**取值跨度是不对称、且都可以很大**的。这就意味着，同一条序列里不同 token 各自的重要性权重 $w_{i,t}(\bth)$，可能天差地别：有的 token 权重可能接近 0，有的却可能是好几倍。这些差异巨大的 token 级权重被一股脑地混在同一个求和里，会让梯度估计的方差变得很大，训练也就更不稳定。
+
+\subsection{GSPO 的核心改进：序列级重要性权重}
+
+前面三个问题——分布校正失效、单位不一致、token 权重差异过大——说的其实是同一件事的三个侧面：token 级的重要性权重这个设计本身就有问题。GSPO 给出的方案非常直接：既然问题出在"权重定义在 token 级别"，那就把权重从 token 级别换成序列级别。
+
+具体做法是：把一条序列里所有 token 的重要性权重 $w_{i,t}(\bth)$ 做一次几何平均，并且这个几何平均是按序列长度归一化过的：
+
+\[
+s_i(\bth)=\left(\prod_{t=1}^{|y_i|}w_{i,t}(\bth)\right)^{1/|y_i|}=\exp\left(\frac{1}{|y_i|}\sum_{t=1}^{|y_i|}\ln\frac{\pi(y_{i,t}\mid x,y_{i,<t};\bth)}{\pi(y_{i,t}\mid x,y_{i,<t};\tol)}\right).
+\]
+
+这一步的道理并不复杂：把 $|y_i|$ 个 $w_{i,t}(\bth)$ 连乘起来，本来对应的是"整条序列的联合概率比值" $\dfrac{\pi(y_i\mid x;\bth)}{\pi(y_i\mid x;\tol)}$；但序列有长有短，直接用连乘的结果，长序列的比值会被连乘迅速放大或缩小到一个极端的数值，没法跟短序列比较。所以要开 $|y_i|$ 次方，也就是做几何平均、按长度归一化，这样不同长度的序列, 算出来的 $s_i(\bth)$ 才处在可比的量纲上。等式右边把连乘写成对数求和再取指数，是完全等价的写法，只是数值计算上更稳定。
+
+有了这个序列级权重 $s_i(\bth)$，我们把它代入目标函数里，替换掉原来 token 级的 $w_{i,t}(\bth)$，就得到 GSPO 的目标函数：
+
+\[
+\mathcal{J}_{\mathrm{GSPO}}(\bth)=\E_{x\sim\mathcal D,\{y_i\}\sim\pi(\cdot\mid x;\tol)}\left[\frac{1}{G}\sum_{i=1}^G\min\big(s_i(\bth)\adv_i,\mathrm{clip}(s_i(\bth),1-\varepsilon,1+\varepsilon)\adv_i\big)\right].
+\]
+
+对比一下这个式子跟前面 GRPO 的目标函数，改动其实只有一处：把 $w_{i,t}(\bth)$ 换成了 $s_i(\bth)$，与此同时，clip 也从"对每个 token 分别裁剪"变成了"对整条序列裁剪一次"。原来那个对 $t$ 求和、再除以 $|y_i|$ 的内层循环消失了——因为 $\adv_i$ 本来就是序列级的量，$s_i(\bth)$ 现在也是序列级的量，两者的"单位"终于匹配了，不再需要在 token 这一层面上做任何加权平均。这一个改动同时回应了我们前面提到的三个问题：advantage 和重要性权重现在是同一个单位（都是序列级别），重要性权重也不再依赖单次采样的、噪声很大的 token 级校正，而是用整条序列的似然比这个更稳的量；同一条序列里所有 token 共享同一个权重 $s_i(\bth)$，也就不存在"同一条序列内部权重相差悬殊"这个问题了。
+
+这里有一个乍看有点反直觉的现象，值得提一下：论文里的实验发现，GSPO 实际被裁剪掉（也就是没有梯度贡献）的 token，数量反而比 GRPO 更多；但即便如此，GSPO 训练出来的效果却和 GRPO 相当，甚至更好。这恰恰说明，GRPO 里那些"看似产生了梯度"的 token 级更新，很大一部分本身就是噪声——被裁掉的更多，但留下来的每一次更新的方向和幅度反而更可靠，训练的稳定性和最终效果因此都更好。
+
+\subsection{GRPO 训练 MoE 不稳定与 routing replay 的替代方案}
+
+GSPO 这个改动还带来了一个额外的、很实际的好处，跟 MoE（混合专家）模型的训练稳定性有关。
+
+我们先看问题出在哪里。在 MoE 模型里，每个 token 在进入网络之后，都要经过一个 router，由它选出这个 token 该激活哪几个 expert 来处理——不同 token 可能走完全不同的 expert 组合。问题就出在：当参数从 $\tol$ 更新到 $\bth$ 之后，router 本身也跟着变了，同一个 token、同样的上下文，在新参数下被路由到的 expert 很可能和旧参数下不一样了。论文里给出的例子是，大约有 10\% 的 expert 激活会发生改变——这个比例并不小。
+
+这件事对 GRPO 的 token 级重要性权重是致命的：$w_{i,t}(\bth)$ 本来假设的是"同一个 token 在新旧参数下，是由同一套计算路径产生的概率"，但如果新旧参数实际激活的 expert 都变了，这个比值就不再是一个平稳的量，而是会剧烈波动。这种波动会直接带进训练里，导致优化过程不稳定，严重的时候甚至会出现不可逆的训练崩溃。
+
+在 GSPO 之前，业界针对这个问题的解法叫 routing replay：先把旧策略 $\tol$ 在生成这批 rollout 时、每个 token 实际走的 routing 模式（也就是每个 token 具体激活了哪些 expert）缓存下来；等到用新策略 $\bth$ 计算重要性比值的时候，强制让新策略复用和旧策略完全相同的 expert 激活路径，而不是让新参数下的 router 重新选择。这样一来，比值的波动确实被压制住了，但代价也很明显：需要额外缓存和传输每个 token 的 routing 信息，增加了通信和内存开销；更重要的是，它人为地限制了新策略本来应该拥有的路由自由度，也就限制了 MoE 模型本应具备的实际容量利用——你等于是在强迫一个已经更新过的模型，继续走一条它本不想走的旧路径。
+
+GSPO 的序列级权重则从根本上绕开了这个麻烦。回忆一下我们前面写的
+
+\[
+s_i(\bth)=\left(\frac{\pi(y_i\mid x;\bth)}{\pi(y_i\mid x;\tol)}\right)^{1/|y_i|},
+\]
+
+它衡量的是**整条序列的似然比**，也就是"新参数生成这整条回答的概率"和"旧参数生成这整条回答的概率"之比，再做长度归一化。这个量只关心序列级别的输入输出概率，完全不依赖某个具体 token 内部到底是哪几个 expert 被激活、这条计算路径是否和旧策略时一致。换句话说，即便 MoE 的 router 在新旧参数之间发生了变化、token 级的中间计算路径完全不同，只要整条序列的概率比值是稳定的，$s_i(\bth)$ 就是稳定的。因此，GSPO 不需要 routing replay 这个额外的补丁，也能稳定地训练 MoE 模型。
+
+这节课就讲到这里。我们从 GRPO 的目标函数出发，搞清楚了它为什么需要重要性采样、以及为什么只能算近似 on-policy；然后看到 GSPO 论文提出的三个问题——token 级重要性权重起不到分布校正作用、reward 的单位和优化的单位不匹配、token 之间权重差异过大——这三个问题最终都指向同一个改法：把重要性权重从 token 级别换成序列级别。我们还看到，这个改动顺带解决了 GRPO 训练 MoE 模型不稳定、需要 routing replay 这个额外补丁的问题。下节课我们讲 DAPO——它从另外几个角度（裁剪范围、采样策略、损失归一化、超长回答处理）对这一类算法做了改进。
+
+
+
+\clearpage
+
+\section{DAPO：四个关键 trick 与去掉 KL 约束}
+
+大家好，我是王树森。上节课我们讲了 GSPO，看到它把重要性权重从 token 级换成了序列级。这节课我们讲 DAPO——Decoupled Clip and Dynamic sAmpling Policy Optimization，解耦裁剪与动态采样的策略优化。这个名字点出了它四项改进里的两项：解耦裁剪（Clip-Higher）和动态采样（Dynamic Sampling）；另外还有两项，一个是 token 级别的策略梯度损失，一个是超长回答的奖励塑造；除此之外，DAPO 还做了一件事——去掉了 KL 散度约束。这节课我们就把这四个 trick，再加上去掉 KL 约束这件事，一项一项讲清楚。
+
+这一节按下面的顺序展开：先讲 Clip-Higher，也就是提高裁剪的上界；再讲 Dynamic Sampling，动态采样；然后是 token-level 的策略梯度损失；接着是超长回答的奖励塑造（overlong reward shaping）；最后讲一讲 DAPO 为什么要去掉 KL 散度约束。
+
+\subsection{Clip-Higher：提高裁剪上界}
+
+我们先来看第一个 trick，Clip-Higher。
+
+先看一个现象。如果我们把 GRPO 直接拿来训练、什么都不做处理，观察模型生成的熵（entropy）随训练步数的变化，会看到这样一条曲线：熵一路往下掉，很快就掉到接近 0。而如果用了 Clip-Higher，熵会稳定在一个不算太低的水平上，比如维持在 0.4 左右，不再一路塌下去。
+
+\begin{center}
+\begin{tikzpicture}[scale=1]
+  \draw[-Stealth] (0,0) -- (6.5,0) node[right]{训练步数};
+  \draw[-Stealth] (0,0) -- (0,3.2) node[above]{生成熵};
+  \draw[cyan!70!black,thick] plot[smooth] coordinates {(0,2.6) (1,1.8) (2,0.9) (3,0.35) (4,0.12) (5,0.05) (6,0.03)};
+  \draw[purple!70!black,thick] plot[smooth] coordinates {(0,2.6) (1,2.2) (2,1.9) (3,1.7) (4,1.65) (5,1.6) (6,1.6)};
+  \node[cyan!70!black,anchor=west,align=left] at (6.6,0.15) {w/o\\Clip-Higher};
+  \node[purple!70!black,anchor=west,align=left] at (6.6,1.75) {w/\\Clip-Higher};
+\end{tikzpicture}
+\end{center}
+
+我们把这种熵一路坍塌下去的现象，叫做\textbf{熵坍缩}（entropy collapse）。这里先说清楚熵在这里指什么：模型生成 token 时，各个候选 token 的概率分布越接近、越均匀，熵就越高，模型的回答就越有多样性；反过来，某个 token 的概率一路涨到接近 1、其他都接近 0，熵就很低，模型的输出就趋于单一、确定。
+
+这一点对 GRPO 尤其要命。GRPO 是靠一个 prompt 下采样出的一组回答，组内互相比较，才能形成优势信号的。如果模型早早地坍缩成了确定性输出，一组里的回答长得都差不多，组内就没法比较出谁好谁坏，GRPO 赖以形成梯度信号的机制也就失效了。所以我们要问：熵坍缩是怎么发生的？
+
+我们来看 PPO 到 GRPO 一直沿用的裁剪方式：
+\begin{equation}
+\operatorname{clip}\!\left(r_{i,t}(\bth),\,1-\epsilon,\,1+\epsilon\right).
+\end{equation}
+这里 $r_{i,t}(\bth)$ 是重要性权重（重要性采样比率），这个式子把它裁剪到 1 的一个左右邻域里——注意这是一个关于 1 \textbf{对称}的邻域：下界是 $1-\epsilon$，上界是 $1+\epsilon$，左右各留出 $\epsilon$。
+
+DAPO 认为，这样一个对称的裁剪，恰恰限制了模型的探索。我们用一个具体的数值例子来看清楚这一点。假设在条件 $q$ 下，要生成某个 token $o_i$，旧策略 $\tol$ 给出的条件概率分别是
+\begin{equation}
+\pi(o_i\mid q;\tol)=0.01\quad\text{和}\quad 0.9.
+\end{equation}
+取常见的 $\epsilon=0.2$，我们看一步更新之后会发生什么。如果让这两个 token 都以允许的最大涨幅去提升——也就是都顶着裁剪上界 $1+\epsilon=1.2$ 涨——那么更新后的概率分别是
+\begin{equation}
+\pi(o_i\mid q;\bth)=0.01\times 1.2=0.012\quad\text{和}\quad 0.9\times 1.2=1.08.
+\end{equation}
+（这里的 $1.08$ 只是说明它顶着上界涨得很猛，实际概率还要受归一化约束，不会真的超过 1。）
+
+把这两个数字放在一起看，问题就很清楚了：本来只有 0.01 概率的那个 token，涨到 0.012，几乎没怎么动；而本来就有 0.9 概率的那个 token，涨得更猛。也就是说，同样是"顶着上界涨"，低概率 token 的绝对提升量远远比不上高概率 token。换句话说，让一个本来就概率很高的"利用型 token"（exploitation token）变得更可能，比把一个概率很低的"探索型 token"（exploration token）抬升起来，要容易得多。而如果这个低概率的 token 其实是一个好 token——只是恰好还没被模型充分发现——对称裁剪就会一直压制它冒头的速度。
+
+DAPO 的做法是：把上下裁剪界解耦，不再要求它们关于 1 对称，而是分别用 $\epsilon_{\text{low}}$ 和 $\epsilon_{\text{high}}$ 两个量表示，裁剪区间从对称的 $[1-\epsilon,\,1+\epsilon]$ 变成
+\begin{equation}
+\operatorname{clip}\!\left(r_{i,t}(\bth),\,1-\epsilon_{\text{low}},\,1+\epsilon_{\text{high}}\right),
+\end{equation}
+也就是裁剪到 $[1-\epsilon_{\text{low}},\,1+\epsilon_{\text{high}}]$ 这个区间里。只放宽上界 $\epsilon_{\text{high}}$，让低概率的好 token 有更大的空间往上涨，从而提高整体的熵。
+
+那下界要不要一起放宽呢？DAPO 的回答是：不放宽。如果把 $\epsilon_{\text{low}}$ 也调大，那些负优势的 token 概率会被压得更狠，甚至直接压到接近 0，造成\textbf{采样空间坍缩}（sampling space collapse）——也就是说，模型以后再也采样不到这些 token 了。所以下界保持保守，只放开上界。
+
+\begin{tcolorbox}[colback=gray!4,colframe=black!55,title=\textbf{Why Clip-Higher?}]
+\begin{itemize}[leftmargin=1.6em,itemsep=3pt]
+  \item \textbf{动机：} 对称裁剪 $[1-\epsilon,1+\epsilon]$ 让低概率 token 的绝对涨幅远小于高概率 token，"探索型 token"难以被抬升，模型会过早熵坍缩，而 GRPO 恰恰依赖组内多样性来形成优势信号。
+  \item \textbf{做法：} 把裁剪区间解耦成 $[1-\epsilon_{\text{low}},1+\epsilon_{\text{high}}]$，只放宽上界 $\epsilon_{\text{high}}$，给低概率好 token 更大的上升空间。
+  \item \textbf{为什么下界不放宽：} 放宽 $\epsilon_{\text{low}}$ 会让负优势 token 被压得更狠，造成采样空间坍缩，反而伤害探索。
+\end{itemize}
+\end{tcolorbox}
+
+\subsection{Dynamic Sampling：动态采样}
+
+第二个 trick 是 Dynamic Sampling，动态采样。
+
+先回顾 GRPO 里优势是怎么算的。对一组里第 $i$ 条回答，它的优势定义为
+\begin{equation}
+\adv_{i,t}=\frac{R_i-\operatorname{mean}\!\left(\{R_i\}_{i=1}^{G}\right)}{\operatorname{std}\!\left(\{R_i\}_{i=1}^{G}\right)}.
+\end{equation}
+也就是这条回答的奖励 $R_i$，减去这一组 $G$ 个奖励的均值，再除以这组奖励的标准差，做一次标准化。
+
+问题出在这里：如果一组回答\textbf{全对}或者\textbf{全错}，那么这一组里 $G$ 个奖励全部相等，分子 $R_i-\operatorname{mean}(\{R_i\}_{i=1}^G)$ 全为 0，优势也就全为 0，梯度自然也是 0。这一组样本采出来了，却完全没有形成有效的学习信号，训练资源白白浪费在了它上面。
+
+DAPO 的做法是：只保留那些"组内既有对、又有错"的组。判据是
+\begin{equation}
+0<\bigl|\{\,o_i\mid \operatorname{is\_equivalent}(a,o_i)\,\}\bigr|<G.
+\end{equation}
+这里 $a$ 是标准答案，$\operatorname{is\_equivalent}(a,o_i)$ 判断第 $i$ 条回答 $o_i$ 是否与标准答案等价，也就是这条回答是否答对了。所以中间这个集合 $\{\,o_i\mid\operatorname{is\_equivalent}(a,o_i)\,\}$ 的大小，就是这 $G$ 条回答里答对的个数。两个不等号连在一起要求的是：这个个数要严格大于 0、又严格小于 $G$——既不能是 0（全错），也不能是 $G$（全对）。全对、全错的组，一律筛掉，只留下"有对有错"、真正能形成组内比较的组。
+
+这里会有一个自然的担心：这样筛样本、还要重新补采，会不会拖慢训练？DAPO 的回答是：通常不会。原因在于，如果 RL 系统是同步的、生成阶段没有做流水线化，那么整个生成阶段所花的时间，是由这一批样本里\textbf{最长}的那一条决定的——这跟"木桶效应"是一个道理，只不过这里决定整体耗时的不是最短的木板，而是最长的那根。绝大多数样本本来就不长，真正拖时间的是少数几条特别长的样本。而动态采样筛掉、需要补采的那些样本，大多数并不是这些"最长的"样本，所以补采这一步，通常不会显著拉长整个生成阶段本来就由长尾样本主导的耗时。
+
+\subsection{Token-Level 策略梯度损失}
+
+第三个 trick 是 token-level 的策略梯度损失。
+
+我们先把 GRPO 的目标函数完整写出来：
+\begin{equation}
+\begin{aligned}
+\mathcal{J}_{\mathrm{GRPO}}(\bth)=\;&\E_{(q,a)\sim\mathcal D,\,\{o_i\}_{i=1}^{G}\sim\pi(\cdot\mid q;\tol)}\\
+&\left[\frac{1}{G}\sum_{i=1}^G\frac{1}{|o_i|}\sum_{t=1}^{|o_i|}\Big(\min\big(r_{i,t}(\bth)\adv_{i,t},\,\operatorname{clip}(r_{i,t}(\bth),1-\epsilon,1+\epsilon)\adv_{i,t}\big)-\beta D_{\mathrm{KL}}(\pi(\cdot;\bth)\|\pi_{\mathrm{ref}})\Big)\right].
+\end{aligned}
+\end{equation}
+仔细看这里的归一化，是分两层做的：先是 $\dfrac{1}{|o_i|}$，在第 $i$ 条回答内部，对它的 $|o_i|$ 个 token 取平均；再是 $\dfrac{1}{G}$，在组内对 $G$ 条回答取平均。
+
+两层平均叠在一起，结果是：每一条回答分到的权重都是 $\dfrac{1}{G}$，跟这条回答有多长完全无关。这看上去很公平，但副作用也在这里：回答越长，$|o_i|$ 越大，里面每一个 token 分到的权重就越小，因为要先在这 $|o_i|$ 个 token 之间摊平、再乘以 $\frac1G$。这对训练长思维链（long CoT）模型很不利，具体表现为两个问题：第一，一条高质量的长回答里，那些真正有价值的推理模式（reasoning pattern），因为回答长、每个 token 权重被摊薄，在整体损失里的贡献被低估了；第二，一条低质量的超长回答，本该被狠狠惩罚，但同样因为长、每个 token 的权重被摊薄，惩罚力度反而不够，罚得不痛不痒。
+
+DAPO 的做法，是把两层归一化换成对所有 token 统一的一层归一化：不再先按 $|o_i|$ 在回答内部平均、再按 $G$ 在组间平均，而是把这一组里 $G$ 条回答的\textbf{所有} token 放在一起，统一除以
+\begin{equation}
+\frac{1}{\displaystyle\sum_{i=1}^{G}|o_i|},
+\end{equation}
+其中 $\displaystyle\sum_{i=1}^G|o_i|$ 就是这一组里所有回答的 token 总数。这样一来，不管一个 token 来自一条很长的回答还是一条很短的回答，它在目标函数里的权重都是一样的——都是"这一组 token 总数"分之一。长回答里的好推理模式不会再被稀释，超长的低质量回答里的每一个 token 也都能被充分地、按其应得的份量惩罚到。
+
+\subsection{Overlong Reward Shaping：超长奖励塑造}
+
+第四个 trick，是针对超长回答的奖励塑造。DAPO 给出了两种处理方式。
+
+第一种叫\textbf{超长过滤}（overlong filtering）：直接把超长的回答截断，并且这些被截断的样本不参与 loss 的更新——简单粗暴，但有效。
+
+第二种叫\textbf{软超长惩罚}（soft overlong punishment），是这样一个分段函数：
+\begin{equation}
+R_{\text{length}}(y)=
+\begin{cases}
+0, & |y|\le L_{\max}-L_{\text{cache}},\\[6pt]
+\dfrac{(L_{\max}-L_{\text{cache}})-|y|}{L_{\text{cache}}}, & L_{\max}-L_{\text{cache}}<|y|\le L_{\max},\\[6pt]
+-1, & L_{\max}<|y|.
+\end{cases}
+\end{equation}
+这里 $L_{\max}$ 是回答允许生成的最大长度，$L_{\text{cache}}$ 是一段缓冲区的长度。我们逐段来看这个函数在每一段里发生了什么。
+
+第一段：如果回答的长度 $|y|$ 没有超过 $L_{\max}-L_{\text{cache}}$，也就是还没进入缓冲区，那就完全没有惩罚，$R_{\text{length}}(y)=0$。
+
+第二段：如果 $|y|$ 落在了 $(L_{\max}-L_{\text{cache}},\,L_{\max}]$ 这个缓冲区里，就取中间这一段的值。这一段是一个线性函数，我们代两个端点进去验证一下：当 $|y|$ 取左端点 $L_{\max}-L_{\text{cache}}$ 时，分子 $(L_{\max}-L_{\text{cache}})-|y|=0$，所以 $R_{\text{length}}=0$，跟第一段在交界处是连续衔接的；当 $|y|$ 取右端点 $L_{\max}$ 时，分子变成 $(L_{\max}-L_{\text{cache}})-L_{\max}=-L_{\text{cache}}$，除以 $L_{\text{cache}}$ 正好得到 $-1$。所以在缓冲区里，惩罚是随着回答变长，从 0 线性地降到 $-1$。
+
+第三段：如果 $|y|$ 已经超过了 $L_{\max}$，也就是超出了最大长度限制，那么固定给一个 $-1$ 的惩罚，不再随长度继续变化。
+
+论文里给出的具体数值是：期望的最大长度是 16384，缓冲区长度是 4096，二者相加，$L_{\max}=20480$，$L_{\text{cache}}=4096$——也就是说，回答长度在 16384 以内完全不罚，超过 16384 之后开始线性扣分，到 20480 时扣满 $-1$，再往后就一直是 $-1$。
+
+\subsection{移除 KL 散度约束}
+
+最后一件事，DAPO 把 GRPO 目标函数里的 KL 散度约束项也去掉了。我们再看一眼 GRPO 的目标函数：
+\begin{equation}
+\begin{aligned}
+\mathcal{J}_{\mathrm{GRPO}}(\bth)=\;&\E_{(q,a)\sim\mathcal D,\,\{o_i\}_{i=1}^{G}\sim\pi(\cdot\mid q;\tol)}\\
+&\left[\frac{1}{G}\sum_{i=1}^G\frac{1}{|o_i|}\sum_{t=1}^{|o_i|}\Big(\min\big(r_{i,t}(\bth)\adv_{i,t},\,\operatorname{clip}(r_{i,t}(\bth),1-\epsilon,1+\epsilon)\adv_{i,t}\big)-\beta D_{\mathrm{KL}}(\pi(\cdot;\bth)\|\pi_{\mathrm{ref}})\Big)\right],
+\end{aligned}
+\end{equation}
+其中重要性权重是
+\begin{equation}
+r_{i,t}(\bth)=\frac{\pi(o_{i,t}\mid q,o_{i,<t};\bth)}{\pi(o_{i,t}\mid q,o_{i,<t};\tol)}.
+\end{equation}
+式子末尾那一项 $\beta D_{\mathrm{KL}}(\pi(\cdot;\bth)\|\pi_{\mathrm{ref}})$，衡量的是当前策略 $\pi(\cdot;\bth)$ 和参考策略 $\pi_{\mathrm{ref}}$ 之间的差异，用来约束当前策略不要偏离参考策略太远。DAPO 把这一项直接去掉了。原因是：DAPO 面对的是训练长思维链（long CoT）推理模型这样的任务，模型本来就需要在推理过程中大幅偏离最初的参考策略，才能探索出更长、更复杂的推理路径；这时候如果还用 KL 散度把当前策略往参考策略附近拉，这个约束就不再是必要的了，反而会限制模型本该有的探索自由度。
+
+这节课我们就讲到这里。我们讲了 DAPO 的四个 trick：Clip-Higher 通过把裁剪的上下界解耦、放宽上界，缓解了低概率好 token 难以被提升、模型过早熵坍缩的问题；Dynamic Sampling 通过只保留"既有对又有错"的组，避免了全对或全错的组产生零梯度；token-level 的策略梯度损失，把归一化从"先按回答内部平均、再按组平均"改成"所有 token 统一平均"，让长回答里的好推理模式不再被摊薄；overlong reward shaping 则用过滤或者一个随长度线性变化的惩罚，来处理生成过长的回答。再加上去掉 KL 散度约束，让模型在训练长思维链的推理任务时，可以更自由地偏离参考策略去探索。从 TRPO、PPO，到 GRPO、GSPO、DAPO，我们看到策略优化算法这一路走来，核心思想是相通的——用重要性权重和裁剪去限制新旧策略的偏移——但具体在哪个粒度上做限制、限制得多宽，则随着任务从传统控制走向大语言模型的长序列生成，一直在演化。这份从 PPO 到 RLHF 的讲义就讲到这里，谢谢大家。
+
+
+
+\end{document}

@@ -1,0 +1,1108 @@
+% !TEX program = xelatex
+\documentclass[11pt]{ctexart}
+\input{preamble.tex}
+\usepackage[most]{tcolorbox}
+\usepackage{hyperref}
+\hypersetup{hidelinks}
+
+\newcommand{\grad}{\nabla}
+\newcommand{\eps}{\varepsilon}
+\newcommand{\bs}[1]{\boldsymbol{#1}}
+
+% 推导用的几个颜色，对应板书蓝/绿/红/橙四项
+\definecolor{cblue}{RGB}{30,90,200}
+\definecolor{cgreen}{RGB}{20,140,60}
+\definecolor{cred}{RGB}{200,40,40}
+\definecolor{corange}{RGB}{220,120,20}
+
+\title{\textbf{强化学习讲义：策略梯度方法}}
+\author{整理自 shuhuai008《强化学习》系列}
+\date{}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+\noindent 本讲义系统整理\textbf{策略梯度方法（Policy Gradient Methods）}这一章的全部内容。它是与"基于价值（value based）"
+并列的另一大类强化学习方法——\textbf{基于策略（policy based）}的方法。不同于价值方法"先求最优价值、再贪心导出策略"的迂回手法，
+策略梯度方法\textbf{直接}把策略本身参数化为概率分布 $\pi(a\mid s,\theta)$（离散用 softmax 动作偏好、连续用高斯分布），
+再以性能目标 $J(\theta)\triangleq V_{\pi_\theta}(s_0)$ 为优化对象，用\textbf{梯度上升}去求最优参数。全章脉络为：先讲\textbf{策略近似}
+（为什么需要、怎么参数化、目标函数、并定性分析 $\theta$ 如何通过策略 $\pi$ 与状态分布 $\mu(s)$ 影响 $J$）；
+再用一整节定量地推出\textbf{策略梯度定理}
+$\grad J(\theta)\propto\sum_s\mu(s)\sum_a q_\pi(s,a)\,\grad\pi(a\mid s,\theta)$ 及其期望（对数似然）形式；
+随后由它导出蒙特卡洛策略梯度算法 \textbf{REINFORCE}；最后讲\textbf{带基线（baseline）}的 REINFORCE 与
+\textbf{Actor-Critic（演员—评论家）}方法。各节均忠实保留讲解逻辑与完整推导。
+\end{abstract}
+
+\tableofcontents
+\bigskip
+
+% =====================================================================
+\section{策略近似}
+
+\begin{quote}
+\small\itshape 本节开始进入强化学习的另一大类方法——\textbf{基于策略的方法（policy based method）}，
+也就是\textbf{策略梯度方法}。先说清楚它和前面讲过的基于价值的方法（value based method）之间的区别与各自适用的场景，
+再讲它怎么做：把策略本身参数化成 $\pi(a\mid s;\theta)$，离散动作用 softmax（动作偏好），连续动作用高斯分布；
+然后构造性能目标 $J(\theta)\triangleq V_{\pi_\theta}(s_0)$；最后定性地分析 $\theta$ 是如何影响 $J(\theta)$ 的，
+从而引出两个关键的量——\textbf{状态分布} $\eta(s)$ 与 $\mu(s)$，并把 $\eta(s)$ 的递归定义和展开形式推导出来。
+\end{quote}
+
+\subsection{两大类方法：value based 与 policy based}
+
+Hello，大家好。我们这一节，来介绍另外一大类方法，叫做\textbf{基于策略的方法（policy based method）}。
+
+强化学习呢，从 high level（高层）的角度来看，它总共分为两大部分。第一部分，就是我们前面已经介绍过的各种方法，
+也就是 \textbf{value based method（基于价值的方法）}；那第二类方法呢，就是这一节开始要讲的 \textbf{policy based method（基于策略的方法）}。
+
+那其中呢，value based method 它有一个很重要的特点：它实际上采用了一种\textbf{迂回的手法}。
+它\textbf{并没有直接地去求那个最优的策略}。我们知道，强化学习它的终极目标，就是为了求出最优的策略 $\pi$，
+我们用 $\pi_*$（pi star）来代表这个最优策略。
+
+而基于价值函数的方法，也就是 value based method，它并没有直接去求 $\pi_*$。它的思路实际上是采用了一种迂回的想法：
+它先去求一个 $Q_*$（也就是最优的价值函数）；拿到这个价值函数之后呢，它再采用一种\textbf{贪心策略}，
+然后从价值函数里面去求出来这个最优的 $\pi_*$。我们把这个过程画出来：
+\[
+Q_*\ \xrightarrow{\ \text{贪心}\ }\ \pi_* .
+\]
+
+那我们知道，它有一个最主要的特点，它最适合的场景是什么呢？它最终求出来的这个 $\pi_*$，
+\textbf{一定是一个确定性的策略}。它一定是一个确定性策略。当然，我们可以就是说，给它加入一些随机性，
+比方说\textbf{软性策略}，比如说 $\eps$-贪心策略——前面我们介绍过 $\eps$-贪心策略，
+就是给它加入了一部分随机性。这样的话，它求出来的这个策略本身，也就具备了一定的随机性。
+但是从总体上来讲、从本质上来说，它还是一个确定性行为，它的主体还是确定性的。
+
+\subsection{两个让 value based 失效的场景}
+
+所以在某些场景情况下，我们实际上想要的，是一个\textbf{随机性策略}，而不是一个确定性策略。
+
+\paragraph{场景一：需要随机策略。}你比如说，举一个比较现实的例子——比如说战争。
+那战争双方的话，你一定不可能采用确定策略，对吧？你采用确定策略的话，那就肯定是被动挨打。
+\textbf{兵者，诡道也}；出其不意，攻其不备。这肯定就是要不可测、不可预料、不可预测。
+所以你一定是一个随机策略——在这种场景下，大多数场景下，它一定是一个随机策略。
+所以呢，这个时候，value based method 它实际上就不太合适了。
+
+\paragraph{场景二：动作空间连续。}还有另外一点，就是 value based 也不是特别合适的，是什么样的一个场景呢？
+就比方说，我以我自己为例子：假定我是一个机器人，我如果在这个三维空间当中行走。
+那我下一步呢，比如说我当前处在某个位置、某个状态，下一步我想往某一个方向走。那我选择某一个方向，
+这个方向你就可以认为是一个 \textbf{action（动作）}。
+
+那如果我们建模的话，当然可以设定一些比较简单的方式：
+\begin{itemize}[leftmargin=2.2em,itemsep=2pt]
+  \item 比方说\textbf{东、西、南、北}就四个方向，那这个 action 就是 $A_1$ 到 $A_4$，这有四种可能；
+  \item 还可以进一步，比如说我把\textbf{东南、西南、东北、西北}也给带上，那它总共有八个方向；
+  \item 那我还可以比方说，以这个手表的 \textbf{clock（钟点）}方向来表示——比如一点钟方向、十二点钟方向、
+        七点钟方向、十一点钟方向，这样的话总共实际上有 $12$ 种可能性。
+\end{itemize}
+但无论怎样，上面这三种它\textbf{还是离散的}，也就是说 action space（动作空间）是\textbf{可数的}。
+
+但是还可以有更精确的表达方式：比方说我以我的正前方为 $0$ 度，然后围绕着我自己转一圈是 $360$ 度，
+我可以向任意角度作为它的一个方向。那这个时候呢，这个 action 它实际上就\textbf{不再是离散的了}。
+前面那三种实际上都是离散的 action，而这个情况下（比如说 $0$ 度到 $360$ 度）就是一个\textbf{连续}的动作空间了。
+很显然，这个 action space 实际上是一个连续的空间。
+
+那此时此刻，你这个 value based method 实际上也是\textbf{失效}的。你没有办法直接地、
+以这种策略迭代的方式，去求出那个最优的 $\pi$。
+
+\subsection{策略梯度方法的两个优点}
+
+所以呢，这个时候，\textbf{策略梯度方法}就比较合适了。这是策略梯度方法相对于 value based method 的一个优势。
+当然，这两种方法没有说哪一个绝对更好——得具体情况具体分析，很难说哪一个更好，但是它们各有各的适用场景。
+
+所以我们说，策略梯度方法它的适用场景，可以总结为两点：
+\begin{enumerate}[label=(\Roman*),leftmargin=2.6em,itemsep=2pt]
+  \item \textbf{随机策略}；
+  \item \textbf{动作空间可连续}。
+\end{enumerate}
+
+那你说，这个策略梯度方法，它是不是也可以处理别的情况呢？比如说，在确定策略的场景下，它能不能用呢？
+当然能用了。那它在离散空间下，这个策略梯度方法能不能使用呢？当然可以使用了。
+你看，这种比较难的（随机、连续）它都可以适用，那简单的（确定、离散）当然也可以适用了。
+
+所以呢，我们就说这个策略梯度方法，它的特点就是：相较于那个 value based method，
+它自己具备了一个\textbf{更广}的适用范围。这就是它的两个优点。
+
+\subsection{直面策略：把策略参数化}
+
+然后呢，我们来看一下，具体怎么做？就是说策略梯度方法，它如何做到？
+
+首先，策略梯度方法呢，它\textbf{并没有采用迂回的手法}，它是\textbf{直面这个策略本身}。
+我们说这个策略，它本质上就是一个\textbf{概率分布}。也就是说，这个策略本身、这个 $\pi$，
+它就是一个\textbf{条件概率分布}：给定 $s$ 的情况下，关于动作 $a$ 的概率分布。
+
+我们如果是这样看的话，那我们就完全可以采用机器学习当中经常用的手法——把它\textbf{参数化}就可以了。
+换句话说，既然它是一个概率分布，我就可以根据实际情况，假设它服从某种分布。
+也就是说，这个\textbf{分布的框架}已经给定了；分布框架给定的话，我们唯一需要做的事情，
+就是要把它的\textbf{参数}求出来。我们假定用 $\theta$ 来代表它的参数，那我们要做的就是把这个概率分布的参数 $\theta$ 给求出来。
+
+所以呢，我们一般会给策略带上 $\theta$，写成：
+\[
+\pi(a\mid s;\theta).
+\]
+我们的目标现在就转移成：去求 $\pi(a\mid s;\theta)$ 这样一个概率分布的参数 $\theta$。
+其实这就是一个\textbf{参数拟合问题}。
+
+\subsection{性能目标 $J(\theta)$}
+
+那有了参数 $\theta$ 之后，我们下一步需要做的，就是围绕这个 $\theta$，要构建一个\textbf{目标函数}，
+我们用 $J(\theta)$ 来代表。那这个 $J(\theta)$ 呢，一般情况下，我们还是用\textbf{价值函数}本身来构造——
+你看，这个时候价值函数又派上用场了。我们一般用在\textbf{初始状态}（也就是第一个状态）的价值函数。
+
+我们现在先不考虑连续型、不考虑无限期（infinite horizon），我们先考虑\textbf{有限期（分幕、有限幕）}的数据。
+还是这个例子：我们假定一幕数据是 $S_1, S_2, S_3, \ldots, S_T$。
+为了把这些数据最大限度地使用上，所以呢，我们在定义这个 $J(\theta)$ 的时候，把它定义成 $s_0$ 处的价值函数：
+\[
+\boxed{\,J(\theta)\ \triangleq\ V_{\pi_\theta}(s_0)\,}
+\]
+这里要注意符号：这个 $s_0$ 是小写的 $s_0$。我们看到，这一幕数据里面实际上是\textbf{没有} $S_0$ 的，
+我们最多是 $S_1$ 到 $S_T$（在篮球例子里取 $S_1$ 到 $S_5$）。那这说明什么意思呢？
+就是说这个 $s_0$ 可以\textbf{代指其中任何一个具体的状态}。
+
+当然，对于篮球比赛来说，我们为了简化起见，都以\textbf{分钟}来计时：第一分钟、第二分钟……每一个时刻我们就用分钟来计时。
+那这样的话，大 $T$ 我们可以假定 $T=40$（常规篮球比赛是 $40$ 分钟）。所以呢，我们就假定它在第一个时刻，
+它处于 $s_0$ 这个状态——而 $s_0$ 既可以是 $S_1$，也可以是 $S_2$、$S_3$、$S_4$、$S_5$。
+
+这里其实我们做了简化处理：篮球比赛的话，实际上第一个状态肯定是\textbf{跳球态}；
+我们现在姑且改一下篮球的规则，让它可以处于任意一个状态。这样的话，我们就以第一个时刻的状态所对应的那个价值函数，
+作为我们的目标函数。
+
+这样的话，假如说是\textbf{多幕数据}的话——其实多幕数据就相当于机器学习里面的\textbf{训练数据（training data）}了。
+我们有了这个 training data，然后又有了目标函数，我们就可以直接去求这个 $\theta$ 了。
+所以呢，这个 $V_{\pi_\theta}(s_0)$，代表的其实就是我们要用来做目标函数的那个东西。
+
+为了把状态与动作具体化，我们沿用前面篮球比赛的那一套设定。状态集合与动作集合分别是：
+\[
+\S=\{\text{跳球态},\ \text{篮板态},\ \text{持球进攻态},\ \text{无球进攻态},\ \text{阵地态}\},
+\]
+\[
+\A=\{\text{抢断},\ \text{运球},\ \text{投球},\ \text{挡拆},\ \text{传球},\ \text{盖帽}\}.
+\]
+其中大写的 $S_1,S_2,\ldots$ 代表随机变量，而小写的 $s$ 代表某一个具体的状态。
+
+\subsection{策略的两种参数化：softmax 与高斯}
+
+关于这个 $\pi(a\mid s;\theta)$ 的具体形式，最常用的有两种，分别对应离散和连续。
+
+\paragraph{离散动作空间：softmax（动作偏好）。}如果这个 action space 本身是\textbf{离散}的，
+我们就用一个 \textbf{softmax} 函数来表达。比如说，我们可以假定这个分布其实就用\textbf{指数函数}来构造：
+\[
+\pi(a\mid s;\theta)\ =\ \frac{e^{\,h(s,a;\theta)}}{\displaystyle\sum_{b} e^{\,h(s,b;\theta)}}.
+\]
+这里面呢，那个指数项 $h(s,a;\theta)$ 跟 $s$、$a$ 都有关系（我们把 $h(s,a;\theta)$ 称作\textbf{动作偏好}）；
+然后呢，分母做一个\textbf{归一化}处理——这个分母其实就是一个归一化因子而已，
+它把所有动作 $b$ 的指数项加起来，保证 $\sum_a \pi(a\mid s;\theta)=1$。好，这个是离散的情况。
+
+\paragraph{连续动作空间：高斯分布。}假如说是连续的话，我们一般情况下，不妨假设它服从\textbf{高斯分布}。
+那我们把高斯分布写下来：
+\[
+\pi(a\mid s;\theta)\ =\ \frac{1}{\sqrt{2\pi}\,\sigma(s;\theta)}\,
+\exp\!\left(-\,\frac{\bigl(a-\mu(s;\theta)\bigr)^2}{2\,\sigma^2(s;\theta)}\right).
+\]
+我们来看一下，它实际上有两种常用的定义方式：
+\begin{itemize}[leftmargin=2.2em,itemsep=2pt]
+  \item 第一种，你可以直接定 $\theta=(\mu,\sigma)$，也就是把均值 $\mu$ 和标准差 $\sigma$ 本身当作参数 $\theta$；
+  \item 第二种，就是书上写的那种定义：我们可以把 $\mu$（以及 $\sigma$）看成是关于 $\theta$ 的\textbf{函数}，
+        即 $\mu(s;\theta)$、$\sigma(s;\theta)$，这样也可以。
+\end{itemize}
+这是两种常用的定义方式，这一段没有什么其他的内容。OK，那么你看，它们之间唯一的区别，
+就是说一个对应\textbf{连续}、一个对应\textbf{离散}，仅此而已。
+
+\subsection{困难在哪里：$J(\theta)$ 的梯度并不好求}
+
+那问题就来了：我们有了 training data，有了目标函数，那就照我们常规的机器学习，
+直接把参数 $\theta$ 给求出来，不就好了吗？这一切是不是看起来很完美？
+
+但是实际上并不是这样，它实际上还是有\textbf{困难}的。它困难在什么地方呢？
+
+我们为了求这个 $J(\theta)$ 的\textbf{最大值}，一般情况下我们会采用\textbf{梯度法}——
+这也就是策略梯度方法的一个最主要的核心：你怎么去求 $J(\theta)$（的梯度）。
+而在求 $J(\theta)$ 的梯度的时候，就遇到问题了。为什么呢？
+
+因为对 $J(\theta)$ 的求解，也就是对 $V_{\pi_\theta}(s_0)$ 去求。这个 $V_\pi$ 的定义我们知道，
+它实际上是 $G_t$（大 $G_t$）的一个\textbf{期望}。问题就在大 $G_t$：大 $G_t$ 的定义，
+实际上是一个\textbf{迭代的定义}，它有\textbf{后效性}。也就是说，$G_t$ 的定义是：
+\[
+G_t\ =\ R_{t+1}\ +\ \gamma\,G_{t+1}.
+\]
+换句话说，我们为了求 $G_t$，必然要把这个式子\textbf{一直展开}，一直展到最后，
+把所有的 $R_{t+1}$ 一直到 $R_T$ 全部都算出来，你才能够很方便地对它进行求导。
+
+当然，我们这一节的话，先不忙着去求这个梯度，我们先来\textbf{定性}地看一下：
+$J(\theta)$ 的梯度，到底跟 $\theta$ 之间是什么样的关系。
+
+\subsection{定性分析：$\theta$ 如何影响 $J(\theta)$}
+
+什么意思呢？我们不妨假定 $\theta$ 是\textbf{一维}的，这样的话，$J(\theta)$ 的梯度就退化成一个\textbf{导数}了。
+我们来看一下导数的定义：分母是增量 $\Delta\theta$，分子是增量 $\Delta J(\theta)$，再取 $\Delta\theta\to 0$ 的极限：
+\[
+J'(\theta)\ =\ \lim_{\Delta\theta\to 0}\frac{\Delta J(\theta)}{\Delta\theta}.
+\]
+那么我们就来看一下：$\theta$ 如果变动的话，它是\textbf{如何引起} $J(\theta)$ 变动的？
+
+\paragraph{第一条链：$\theta\to\pi_\theta\to J(\theta)$。}首先，如果 $\theta$ 变化的话，
+它必然会引起 $\pi_\theta$ 变化——也就是\textbf{策略会变}。因为 $\pi$ 本来就是用 $\theta$ 来描述的，
+$\theta$ 变，$\pi$ 一定会变。那 $\pi$ 变化、也就是策略变化的话，它一定会引起这个\textbf{收益}的变化，
+这是很明确的：你不同的策略，带来的收益当然是不一样的。
+
+比如说篮球比赛，我如果制定两套战术：一套是比较\textbf{保守}的，比方说我处在持球进攻态的时候，
+我更多地选择某些较稳妥的动作（比如运球 $A_2$、传球 $A_5$）；另一套是更\textbf{激进}的策略，
+我就更多地选择投球。这两套策略，你去打很多场比赛，观察下来，就会发现它们的\textbf{收益肯定是不相同的}，
+这毫无疑问。所以我们写下来：$\theta$ 的变化会引起 $\pi_\theta$ 的变化，$\pi_\theta$ 的变化从而引起 $J(\theta)$ 的变化。
+
+\paragraph{第二条链：$\theta\to\pi_\theta\to$ 状态分布 $\to J(\theta)$。}另外一个层面，
+我们再来看一下 $\pi$ 的定义。$\pi$ 实际上是在给定一个状态的时候，关于动作 $a$ 的分布——
+也就是说，它假定你处于某一个状态的时候，你应该去选择什么样的 action 比较合适，它描述的是这么一件事情。
+
+但我们还有另外一个层面：你给定这个状态，问题就在于——是不是还会有某种情况？我这么问吧：
+就是说对于这五种状态而言，在一幕数据当中，它们\textbf{出现的分布是不太一样的}。
+
+什么叫分布不太一样呢？就是说，比如 $S_1$ 在平均次数上，我统计出来它可能出现了 $4$ 次，
+其它状态可能出现 $10$ 次、$6$ 次、$8$ 次、$12$ 次……它们加起来，平均情况下肯定是 $40$ 次（一幕共 $40$ 个时刻）。
+也就是说，你实际上是会有这么一个分布的。
+
+我举个比较简单的例子：假如说你的一幕数据平均下来，它有 $30$ 次都处于\textbf{篮板态}。
+那可想而知，你的 $J(\theta)$ 肯定也不会高到哪里去。为什么呢？那说明你每次投完球都处于篮板态了，
+也就是说你都没中——你的命中率非常低，或者说对方的防守压力非常大。
+所以它肯定也会通过这种方式（即\textbf{状态分布}）来影响收益。我们把这个分布就叫做\textbf{状态分布}。
+也就是说，$\pi_\theta$ 会引起状态分布发生变化，而状态分布又直接地会影响 $J(\theta)$。
+
+所以呢，我们分析下来，它有\textbf{两个比较重要的量}：一个是\textbf{状态分布}，另一个是 $\pi_\theta$。
+
+\begin{center}
+\begin{tikzpicture}[node distance=1.4cm and 2.2cm,>=Stealth,font=\small]
+  \node (theta) {$\theta$};
+  \node[right=of theta] (pi) {$\pi_\theta$};
+  \node[right=3.0cm of pi] (J) {$J(\theta)$};
+  \node[below=1.0cm of pi] (eta) {状态分布 $\eta,\mu$};
+  \draw[->] (theta) -- (pi);
+  \draw[->] (pi) -- node[above]{收益} (J);
+  \draw[->] (pi) -- (eta);
+  \draw[->] (eta) -- (J);
+\end{tikzpicture}
+\end{center}
+
+\subsection{从平均次数到状态分布：$\eta(s)$ 与 $\mu(s)$}
+
+那这个状态分布我们来看一下。状态分布既然是\textbf{分布}，那就必然得是\textbf{概率}才行。
+所以呢，你用\textbf{平均次数}是不足以表示出它是一个概率的。
+
+我们把平均次数记作 $\eta(s)$，你可以认为它是\textbf{频率}——这一幕数据里某状态出现的平均次数。
+然后呢，把它变成出现\textbf{概率}的意思也很简单：就是说你用它出现的次数做一下\textbf{归一化}，
+其实就是归一化的（或者说概率化的）出现次数。它总共是 $40$ 次，你肯定要除以 $40$。
+
+我们把出现概率记作 $\mu(s)$。所以 $\mu(s)$ 跟 $\eta(s)$ 之间就有这么一个关系——
+$\eta(s)$ 除以一个\textbf{归一化因子}就得到 $\mu(s)$：
+\[
+\mu(s)\ =\ \frac{\eta(s)}{\displaystyle\sum_{s'}\eta(s')}.
+\]
+我们用一张表来直观感受一下（以篮球五个状态为例，一幕 $40$ 个时刻）：
+\begin{center}
+\renewcommand{\arraystretch}{1.5}
+\begin{tabular}{c|ccccc}
+ & $S_1$ & $S_2$ & $S_3$ & $S_4$ & $S_5$ \\\hline
+平均次数 $\eta(s)$ & $4.0$ & $10.0$ & $6.0$ & $8.0$ & $12.0$ \\
+出现概率 $\mu(s)$ & $\dfrac{4}{40}$ & $\dfrac{10}{40}$ & $\dfrac{6}{40}$ & $\dfrac{8}{40}$ & $\dfrac{12}{40}$ \\
+\end{tabular}
+\end{center}
+
+\subsection{$\eta(s)$ 的递归定义}
+
+我们来看一下，这个 $\eta(s)$ 到底具体应该如何用概率的形式表达出来，或者说它的定义是什么。
+
+首先我们来看这个等式，它分两部分，我们可以把它看作两部分来考虑：
+\[
+\eta(s)\ =\ \underbrace{h(s)}_{\text{第一格出现}}\ +\ \underbrace{\sum_{\bar s}\eta(\bar s)\sum_{a}\pi(a\mid \bar s)\,p(s\mid \bar s,a)}_{\text{其它格子出现的平均次数}}.
+\]
+
+\paragraph{第一部分 $h(s)$。}就是说 $s$ 这个状态出现在 $t=1$ 这个时刻（第一个格子）的情况。
+这个比较简单，因为它\textbf{没有前继状态}——出现就出现了，没出现就没出现。
+所以 $h(s)$ 我们就用来表示它出现在第一个格子的\textbf{概率}就足够了。
+
+\paragraph{第二部分。}后面这一部分具体代表什么意思呢？它代表的是：除去它在第一个位置，
+它在\textbf{其它格子上出现的平均次数}。这里面又借助了一个\textbf{迭代的定义}。
+
+我们先把图画出来：假如说这是 $s$，这是 $\bar s$（$\bar s$ 是 $s$ 的前继状态），假定 $\bar s$ 有三个 action，
+它通过这三个 action 转移到 $s$ 这个状态：
+\begin{center}
+\begin{tikzpicture}[>=Stealth,font=\small]
+  \node[draw,circle,minimum size=0.9cm] (sb) {$\bar s$};
+  \node[draw,circle,minimum size=0.9cm,right=3.4cm of sb] (s) {$s$};
+  \draw[->] (sb) to[bend left=38] node[above]{$a_1$} (s);
+  \draw[->] (sb) -- node[above]{$a_2$} (s);
+  \draw[->] (sb) to[bend right=38] node[below]{$a_3$} (s);
+\end{tikzpicture}
+\end{center}
+那 $\eta(\bar s)$ 的定义就跟 $\eta(s)$ 的定义是一模一样的，也就表示 $\bar s$ 这个状态在整幕数据里面出现的平均次数。
+$\bar s$ 的平均次数，跟 $s$（除去第一个、在其它格子里出现）的平均次数之间，肯定是有一个关系的。
+
+我做一个最简单的假设：假如说 $\bar s$ 后面\textbf{一定}跟的是 $s$，并且它的概率就等于 $1$。
+那它俩实际上就应该相同——也就是说，$\eta(\bar s)$ 就应该等于状态 $s$ 在非头部出现的平均次数。
+
+又因为实际上是有\textbf{概率转移}的，而且实际上有\textbf{两层概率转移}：
+\begin{itemize}[leftmargin=2.2em,itemsep=2pt]
+  \item 第一层：$\bar s$ 做了某个动作，这个动作可能是 $a_1$、$a_2$，也可能是 $a_3$，
+        所以你要对动作做一个\textbf{加权平均} $\sum_a \pi(a\mid\bar s)$；
+  \item 第二层：在某动作 $a$ 下从 $\bar s$ 转移到 $s$ 的概率 $p(s\mid \bar s,a)$。
+\end{itemize}
+而且，$\bar s$ 本身也只是说它是 $s$ 的前继状态，前继状态实际上可以是任意一个状态，
+所以我们这里面还要把 $\bar s$ 的各种情况也考虑进去，于是又来一个\textbf{加权平均} $\sum_{\bar s}\eta(\bar s)$。
+实际上你可以这么认为：其实就是 $\eta(\bar s)$ 在这两层概率分布上面做加权平均，算出来的就是
+（除了头部之外）$s$ 在其它格子里出现的平均次数。
+
+\paragraph{为什么 $h(s)$ 也算"平均次数"。}然后我们再把第一个格子的平均次数求出来——它在第一个格子出现的平均次数怎么求？
+很简单：它要么出现、要么不出现。比方说我们索性令 $h(s)=0.3$（即出现的概率是 $0.3$，不出现的概率是 $0.7$）；
+出现的话那肯定是一次，不出现那是零次。那它在第一个格子出现的\textbf{平均次数}就是：
+\[
+1\times 0.3\ +\ 0\times 0.7\ =\ 0.3,
+\]
+这其实正好等于 $h(s)$ 这个\textbf{概率}本身。
+
+但是你要记得：你自己在看书的时候，如果仅仅把 $h(s)$ 看作是一个概率值，
+它跟后面那一项是\textbf{没有办法相加}的——在含义上你是理解不了的。所以你要把它理解成：
+它\textbf{也是} $s$ 在第一个格子出现的\textbf{平均次数}。这样的话，两部分一加，真正的平均次数就出来了。
+这个就是我们对 $\eta(s)$ 的一个解释。
+
+\subsection{$\eta(s)$ 的展开形式：引入 $k$ 步转移概率}
+
+然后呢，第一部分你如果理解了，第二部分其实就很自然了。为什么呢？比如说我这个时候已经找出了 $\eta(s)$ 跟 $\eta(\bar s)$ 之间、
+即它跟它前继状态的一个关系；那它的前继也有它自己的前继……所以这个链是一直可以迭代下去的，
+一直可以迭代到 $s_0$ 这个状态。所以呢，把它展开完了之后，其实就是下面这个等式：
+\[
+\eta(s)\ =\ \sum_{k=0}^{\infty}\Pr\!\bigl(s_0 \to s,\,k,\,\pi\bigr).
+\]
+那这个等式呢，其实它引入了一个\textbf{新的符号} $\Pr(s_0\to s, k, \pi)$。这个 $\Pr$ 还是\textbf{概率}的意思，
+它表示的是：\textbf{在策略 $\pi$ 的作用下，$s_0$ 经过 $k$ 步转移、转移到 $s$ 的概率}。
+它的完整含义就是这么长，因为这取决于 $k$ 到底有多大。
+
+那 $k$ 它有可能是 $0$，那就是它自己——就在这个位置上，没转移；如果 $k=1$，那 $s$ 就在第二个位置，
+它肯定得从 $s_0$ 转移过来。它不可能说，你单独地去谈论"$s$ 在第二个位置出现的概率"——
+因为它实际上是一个\textbf{马尔可夫链（Markov chain）}，所以它并\textbf{不是相互独立}的。
+每一个状态跟状态之间（每一个 $S_1$ 跟 $S_2$、$S_3$ 之间）都是有关系的，它不是一个完全独立的状态。
+
+所以当我们说"$s$ 出现在第几个格子的概率"的时候，肯定是暗含的意思：就是说它从 $s_0$ 一步步跳转到这里。
+比如说这是第 $1,2,3,4,5$ 个格子，假如说 $s$ 出现在第 $5$ 个位置的话，那实际上就是 $k=4$——
+它走了四步，从 $s_0$ 一直走到这里，中间可以是任意状态，反正你都要把这些情况都考虑进去。
+所以他索性用这个一个式子、给一个这样特殊的概率符号 $\Pr(s_0\to s,k,\pi)$，去表达这个意思。
+这个后面我们会用到这个东西。
+
+实际上就是说，前面那两个式子：一个是只\textbf{展一步}的递归形式（$\eta(s)=h(s)+\sum_{\bar s}\eta(\bar s)\sum_a\pi(a\mid\bar s)p(s\mid\bar s,a)$），
+一个是\textbf{全部展开}的求和形式（$\eta(s)=\sum_{k=0}^{\infty}\Pr(s_0\to s,k,\pi)$）。
+
+这其实就是把 $s$ 在每个格子上面出现的概率都求出来了，那它的平均次数，就是把这些概率全部加一遍——
+它在某个格子出现一次的"贡献"其实就是对应那个格子的概率，依次乘以这个概率、依次乘以那个概率，
+所以最后这一加，其实就是把概率相加，也就是从 $k=0$ 到 $T-1$（或到 $\infty$）把这些概率值全部相加。
+
+我觉得这个，你把它搞清楚的话，后续我们就没有任何障碍了，理解上就没有任何障碍了。
+这个 $\mu(s)$ 的话，其实你可以忽略了——$\eta(s)$ 只要你理解了，$\mu(s)$ 其实就是做了一个\textbf{均值}、
+一个\textbf{归一化}的操作而已，没有实际上的额外含义。
+
+% =====================================================================
+\section{策略梯度定理}
+
+\begin{quote}
+\small\itshape 本节是一节纯推导课。上一节我们\textbf{定性}地看了一下目标函数 $J(\theta)$ 的梯度，
+知道了它和策略 $\pi$、和状态分布 $\mu(s)$ 都有关系；这一节我们要\textbf{定量}地把这个关系算出来，
+也就是把\textbf{策略梯度定理}从头到尾、一步不落地推一遍。最终我们会得到那个漂亮的结论：
+\[
+\grad J(\theta)\ \propto\ \sum_{s}\mu(s)\sum_a q_\pi(s,a)\,\grad\pi(a\mid s,\theta)
+=\E_\pi\!\big[q_\pi(S,A)\,\grad\ln\pi(A\mid S,\theta)\big].
+\]
+\end{quote}
+
+\subsection{这一节要干什么：从定性到定量}
+
+Hello，大家好。我们这一节就来\textbf{定量}地看一下：这个目标函数 $J(\theta)$，它的梯度到底应该怎么求。
+
+上一节我们\textbf{定性}地看了一下，知道了 $J(\theta)$ 实际上是和\textbf{策略 $\pi$}、还有这个\textbf{状态分布 $\mu(s)$}
+是有关系的。这一节我们就来探讨一下：这个关系到底是什么样子的，定量地看一看它们之间在数学上到底有什么关系。
+
+OK，那我们把书上求这个 $\grad J(\theta)$ 的这个过程，它就叫做\textbf{策略梯度定理（Policy Gradient Theorem）}。
+大家不要被这个"定理"两个字给迷惑住了，它本质上就是一段推导而已。
+
+为了不失一般性，我们在推导、在求这个梯度的时候，还是利用 $s_0$ 这个起点；不过我们替换一下，
+我们还是用小 $s$ 来表达。用小 $s$ 来表达有两个好处：一个是我们自己更习惯这样写；另外一个是它\textbf{具有普遍性}。
+无非就是说，我们先用小 $s$ 把它推导出来之后，你再用 $s_0$ 给它替换回去就完事了。
+
+现在我们在整个推导过程当中，你看，这个\textbf{回溯图}我也画出来了，就是一个很简单的回溯图：
+从某个状态出发，往下做动作、转移到下一个状态，再往下做动作……如此一层一层展开。
+这里顺便回顾一下板书右边的两个东西：我们用一串 $S_0,S_1,S_2,\dots,S_T$ 表示一幕里走过的状态序列，
+这是一个\textbf{随机变量}的序列；$S$ 代表的是某个具体的状态。下面那两行小表格，一行是\textbf{平均次数}，
+我用 $\eta(s)$ 来表示，也就是某个状态平均被访问到多少次；另一行是\textbf{出现概率}，我用 $\mu(s)$ 来表示，
+它就是把 $\eta(s)$ 做\textbf{归一化}得到的——$\mu(s)=\eta(s)/\sum_{s'}\eta(s')$。这两个量等会儿在推导的末尾就会用上，
+所以我先摆在这儿。我们这一节真正要做的，就是把 $\grad J(\theta)$ 一路推到出现 $\mu(s)$ 为止。
+
+\begin{center}
+\begin{tikzpicture}[level distance=1.05cm,>=Stealth,
+   level 1/.style={sibling distance=2.6cm},
+   level 2/.style={sibling distance=1.0cm},
+   every node/.style={font=\scriptsize}]
+\node[circle,draw,inner sep=1.5pt] (s) {$s$}
+  child {node[circle,fill,inner sep=1.3pt]{}
+     child {node[circle,draw,inner sep=1.3pt]{$s'$} child{node[circle,fill,inner sep=1pt]{}} child{node[circle,fill,inner sep=1pt]{}} }
+     child {node[circle,draw,inner sep=1.3pt]{$s'$} child{node[circle,fill,inner sep=1pt]{}} child{node[circle,fill,inner sep=1pt]{}} }}
+  child {node[circle,fill,inner sep=1.3pt]{}
+     child {node[circle,draw,inner sep=1.3pt]{$s'$} child{node[circle,fill,inner sep=1pt]{}} child{node[circle,fill,inner sep=1pt]{}} }
+     child {node[circle,draw,inner sep=1.3pt]{$s'$} child{node[circle,fill,inner sep=1pt]{}} child{node[circle,fill,inner sep=1pt]{}} }};
+\node[right=0.2cm of s,font=\scriptsize\itshape] {做动作 $a$};
+\end{tikzpicture}
+\end{center}
+
+\subsection{第一步：对 $v_\pi(s)$ 求梯度，用乘法法则展开}
+
+那我们这个起点，我已经写了，就是对 $v_\pi(s)$ 求梯度——$\grad v_\pi(s)$。
+
+第一步，我们先往下做一个动作。动作的话（图里画了）有三个，那这三个动作怎么办呢？我们就得用一个\textbf{加权平均}，
+对吧。也就是说，对 $q_\pi$ 做一个加权求和——按照策略 $\pi(a\mid s)$ 这个概率去加权。
+这里说一句，这个\textbf{求和号 $\sum$ 和期望 $\E$ 这两个符号，肯定是可以互换的}，一个是离散写法，一个是期望写法，本质一样。
+我们就接着这个思路往下走：
+
+\[
+\grad v_\pi(s)=\grad\Big[\sum_a \pi(a\mid s)\,q_\pi(s,a)\Big].
+\]
+
+然后呢，这里头是一个\textbf{乘积}：$\pi(a\mid s)$ 乘以 $q_\pi(s,a)$，对它求梯度，我们就用\textbf{乘法法则}。
+先对这一项 $\pi$ 求梯度、保持 $q_\pi$ 这一项不动；再对 $q_\pi$ 这一项求梯度、保持 $\pi$ 那一项不动。
+这样就出来一个大括号里两项相加：
+
+\[
+=\sum_a\Big[\,\grad\pi(a\mid s)\,q_\pi(s,a)
+\;+\;\pi(a\mid s)\,\grad q_\pi(s,a)\,\Big].
+\]
+
+\subsection{第二步：把 $q_\pi$ 再往下展开一层}
+
+然后我们来看一下这个 $q_\pi(s,a)$。这个 $q_\pi(s,a)$，我们还可以\textbf{继续往下走}。
+$q_\pi(s,a)$ 到这个时候往下走，就是说让它转移到那个 $s'$，那它就会出来一个收益 $r$（reward）。
+我们先把它按照\textbf{动态特性}展开。
+
+注意，前面那个大括号里的\textbf{第一项}——$\grad\pi(a\mid s)\,q_\pi(s,a)$——我们就\textbf{搁置不管}了，
+它已经到头了；要继续往下走的，是\textbf{后面这一项}。我们把 $q_\pi(s,a)$ 写成：它走到 $s'$ 那个状态，
+它的动态特性是 $p(s',r\mid s,a)$，然后再乘以谁呢？乘以这个 $r$；然后再加上 $\gamma\, v_\pi(s')$，
+也就是下一个状态的那个价值函数。于是：
+
+\[
+=\sum_a\Big[\,\grad\pi(a\mid s)\,q_\pi(s,a)
+\;+\;\pi(a\mid s)\,\grad\!\!\sum_{s',r}p(s',r\mid s,a)\big(r+\gamma\,v_\pi(s')\big)\Big].
+\]
+
+这里面，为了推导的\textbf{便利性}，我们假设这个折扣率 $\gamma$，我们就令它等于 $1$。令它为 $1$，
+这样的话我们也方便。前面那一项其实就跟它一样，不动；我们继续往下看后面这一小项。
+
+\subsection{第三步：梯度只作用在 $v_\pi(s')$ 上}
+
+还是后面这一小项，也就是要对 $\sum_{s',r}p(s',r\mid s,a)\big(r+\gamma v_\pi(s')\big)$ 这个整体求梯度，对不对。
+那我们来看一下：这个梯度是\textbf{对谁}求梯度？当然是\textbf{关于 $\theta$}（也就是关于策略参数）求的梯度。
+
+那我们看一下这个 $p$，这个\textbf{动态特性}，它跟 $\theta$ 肯定是\textbf{没有关系}的——$\theta$ 是用来描述 $\pi$ 的，
+对不对。所以呢，$p$ 对 $\theta$ 求梯度相当于是一个\textbf{常数}，我们就可以暂时不管它。再看这两项里的 $r$，
+$r$ 实际上跟 $\theta$ 也没有关系。那真正跟 $\theta$ 有关系的，其实就是 $v_\pi(s')$ 这一项。
+
+所以呢，因为求和号 $\sum$ 和梯度符号 $\grad$ 这两个符号肯定是\textbf{可以互换}的，我们就可以把梯度搬到里面去，
+只让它作用在 $v_\pi(s')$ 上。这一项就可以写成：照抄 $p(s',r\mid s,a)$，然后对里面求梯度；
+$r$ 跟 $\theta$ 没关系那就是 $0$，$\gamma$ 又等于 $1$，于是梯度就只落到 $\grad v_\pi(s')$ 上：
+
+\[
+=\sum_a\Big[\,\grad\pi(a\mid s)\,q_\pi(s,a)
+\;+\;\pi(a\mid s)\sum_{s',r}p(s',r\mid s,a)\,\grad v_\pi(s')\Big].
+\]
+
+你看，求完梯度、把梯度符号合进去之后，它就变成这样子，已经比较简洁了。但还可以继续简化。
+
+\subsection{第四步：把 $r$ 边缘化掉}
+
+我们看一下：现在 $s'$ 这一项里有 $s'$、那一项里也有 $s'$，$s'$ 没啥好说的。关键看 $r$：
+$r$ 它\textbf{只在 $p$ 里面有}，在后面（$\grad v_\pi(s')$）实际上就没有 $r$ 了。
+因为这一步出来的收益 $r$，到了下一个价值函数那里已经不再出现。
+
+所以这个时候，我们实际上可以把 $r$ 从这个连加号上\textbf{消掉}——其实就是对 $r$ 求了一个\textbf{边缘分布}：
+\[
+\sum_r p(s',r\mid s,a)=p(s'\mid s,a).
+\]
+这样我们的式子就更简洁了，变成这样一个式子：
+
+\[
+\grad v_\pi(s)=\sum_a\Big[\,\grad\pi(a\mid s)\,q_\pi(s,a)
+\;+\;\pi(a\mid s)\sum_{s'}p(s'\mid s,a)\,\grad v_\pi(s')\Big].
+\]
+
+\subsection{第五步：发现"循环"，再展开一层}
+
+这是我们化简完之后变成的样子。当然前面那一项我们也可以补齐（它就是 $\grad\pi(a\mid s)\,q_\pi(s,a)$）。
+
+到这个时候我们可以看出来：实际上\textbf{又出现循环了}！什么意思呢？就是说我们要对 $v_\pi(s)$ 求梯度，
+结果展开到最后，里面又出现了 $\grad v_\pi(s')$——而 $s'$ 其实就是 $s$ 的\textbf{下一个状态}。
+也就是说，等式右边又出现了它\textbf{自身的下一步形式}。
+
+所以我们\textbf{直觉上}就想：如果继续往下展的话，有可能会找到\textbf{规律}。所以呢，我们就把这个东西再往下展开一步。
+比如说，从 $s'$ 出发它又有两个动作、两个 action，又会走到下一个状态——我们仍记作 $s'$（更下一层）。
+
+前面的项我们都照抄；这一项（$\sum_{s'}\pi(a\mid s)p(s'\mid s,a)$）其实就变成了\textbf{标准的状态转移概率}。
+而要继续展开的那一部分，我们用\textbf{橙色的笔}来写，因为它展开以后，形式肯定跟前面\textbf{又一样、又相似}，
+只是状态往后挪了一层而已。展开以后这里面就变成了 $a'$、$r'$、$s'$——都是下一个时刻的动作、收益和状态，
+然后再乘以\textbf{再下一个状态}的价值函数 $\grad v_\pi(s'')$（板书里仍记作下一层的 $s'$）：
+
+\begin{align*}
+\grad v_\pi(s)=&\ \underbrace{\sum_a \grad\pi(a\mid s)\,q_\pi(s,a)}_{\textcolor{cblue}{\text{第一项 }①}}\\[2pt]
+&+\underbrace{\sum_{s'}\Big(\sum_a \pi(a\mid s)\,p(s'\mid s,a)\Big)\sum_{a'}\grad\pi(a'\mid s')\,q_\pi(s',a')}_{\textcolor{cgreen}{\text{第二项 }②}}\\[2pt]
+&+\underbrace{\textcolor{corange}{\sum_{s'}\Big(\sum_a \pi(a\mid s)\,p(s'\mid s,a)\Big)\sum_{a'}\pi(a'\mid s')\sum_{s''}p(s''\mid s',a')\,\grad v_\pi(s'')}}_{\textcolor{cred}{\text{第三项 }③}}.
+\end{align*}
+
+我们来观察一下，其实就是说：第一部分对应到①，第二部分对应到②，第三部分对应到③（它前面也都要带上相应的 $a$）。
+当然这个符号有点不太对，前面我用大括号来替代会更清楚一点。
+
+\subsection{第六步：给三项编号，重点分析第②项}
+
+好，那这个时候我们就看一下，能不能找到一些规律。我们把目前这几项用不同颜色的笔标出来，
+用\textbf{蓝、绿、红}吧。
+
+\begin{itemize}[leftmargin=2em]
+\item \textcolor{cblue}{\textbf{①（蓝）}}：就是 $\sum_a \grad\pi(a\mid s)\,q_\pi(s,a)$。因为它\textbf{足够简单}，我先摆这儿、先不管它。
+\item \textcolor{cgreen}{\textbf{②（绿）}}：就是中间那一项，这是我们要\textbf{重点分析}的对象。
+\item \textcolor{cred}{\textbf{③（红）}}：因为③它这儿\textbf{还需要再往下走}，它还带着 $\grad v_\pi$ 这个尾巴，
+我们没有办法直接分析，还得再往下转才能分析。所以③\textbf{暂且不管}，先摆到那儿。
+\end{itemize}
+
+我们把它们写成符号：①这部分用 $\textcircled{1}$ 表示，②这部分用 $\textcircled{2}$ 表示，③这部分用 $\textcircled{3}$ 表示，
+这样可以单独讨论。①我们先不管，直接记作 $\textcircled{1}$；主要看②；③还有东西，还要往下转才能分析。
+
+\subsection{第七步：把第②项前面那一坨认成转移概率}
+
+我们来看②。大家观察一下②前面的那一坨：
+\[
+\textcolor{cgreen}{\sum_{s'}\sum_a \pi(a\mid s)\,p(s'\mid s,a)}.
+\]
+是不是有一点东西？仔细看，它实际上就是：从状态 $s$ 出发，走了一个动作 $a$（做了一个转移的动作 $a$），
+然后转移到 $s'$。你看，它就是\textbf{从 $s$ 到 $s'$ 的一个概率值}，很标准——$\pi(a\mid s)$ 是这一步选动作的概率，
+$p(s'\mid s,a)$ 是这一步转移的概率。
+
+其实你可以把这个次序调换一下，更清楚：因为 $\sum_{s'}$ 里面对 $s'$ 求和这件事，可以提到前面写；
+也就是说，我们先对里层——给定 $s$ 做动作 $a$ 走到 $s'$——求和，外层再对 $s'$ 求和（因为 $s'$ 本身也有很多种可能）。
+所以这一部分的含义就是：从 $s$、做动作 $a$、走到某个具体状态 $s'$；而 $s'$ 本身又可以取 $s_1,\dots,s_5$ 等等所有可能，
+所以前面又套了一个对 $s'$ 的求和。
+
+那这一整坨，是不是就可以用一个记号 $\Pr(s\to s',1,\pi)$ 来代替呢？它的含义就是：在策略 $\pi$ 的作用下，
+\textbf{从 $s$ 出发、走了 $1$ 步、到达 $s'$ 的概率}。其中那个 $1$ 表示\textbf{当然是走了一步}。于是②就可以写成：
+\[
+\textcolor{cgreen}{②}=\sum_{s'}\Pr(s\to s',1,\pi)\sum_{a'}\grad\pi(a'\mid s')\,q_\pi(s',a').
+\]
+
+\subsection{第八步：换元，做成通项}
+
+为了写成\textbf{更一般}的形式，我们注意到这里的 $s'$ 只是代表 $s$ 的下一个状态而已。我们不想老用 $s'$ 来表达，
+所以这个时候完全可以做一些改动：把 $s'$ 用一个状态 $x$ 给它\textbf{替换掉}。这只是第二项嘛，本来有 $s'$，
+我们想把它做成\textbf{通项}，就统一换成 $x$。
+
+然后我们再看那个 $a'$。这个 $a'$ 是一个 action，并且它在求和里\textbf{被积分（求和）积掉了}。
+所以 $a'$ 这个"撇"也给人感觉不专属于第二项，为了更一般化，我们把 $a'$ 的"撇"也去掉，就写成 $a$——
+反正它都被求和掉了，这么写完全是 make sense 的。这里面还有一个 $1$（走一步），那我可以用 $k$ 来替换。
+于是②变成：
+\[
+\textcolor{cgreen}{②}=\sum_{x\in\S}\Pr(s\to x,\,1,\,\pi)\sum_{a}\grad\pi(a\mid x)\,q_\pi(x,a).
+\]
+
+\subsection{第九步：第①项就是"走零步"}
+
+如果按上面这种形式写下来，其实\textbf{第①项也可以写成同样的形式}——只不过它是\textbf{走零步}。
+我们来验证一下，看它对不对。
+
+我们假定这个 $x$ 这个时候它等于小 $s$，那它就变成"从 $s$ 到 $s$ 走零步"，那就等于\textbf{没走}。
+没走的情况下，它的概率等于多少？当然是 $1$ 了。所以这个 $\Pr(s\to s,0,\pi)$ 其实就是 $1$。
+前面虽然还有一个连加号，但其实没太大意思。为什么呢？
+
+因为如果我们写成 $\sum_{x\in\S}\Pr(s\to x,0,\pi)$ 这种带求和的形式，那这个 $x$ 严格意义上应该写作 $x\in\S$
+（取遍状态全集）。我们分情况讨论这个求和：
+\begin{itemize}[leftmargin=2em]
+\item 如果 $x=s$：那 $\Pr(s\to s,0,\pi)=1$，肯定是 $1$。
+\item 如果 $x\neq s$（比如 $x=s_1$）：那 $\Pr(s\to s_1,0,\pi)=0$。为什么呢？因为你\textbf{走零步}，
+从 $s$ 走零步它肯定还是 $s$，不可能变成 $s_1$，所以概率是 $0$。
+\end{itemize}
+所以这个连加号其实就只有\textbf{一种情况非零}：概率等于 $1$，其他都等于 $0$，所以等于\textbf{没有它}。
+于是这个式子是 make sense 的——我们其实就是\textbf{验证了一下}：这个通项写法对不对。
+
+既然 $\sum_{x\in\S}\Pr(s\to s,0,\pi)$ 这儿相当于没有它（就等于 $1$），那①就变成它后面本身那一部分，
+也就是 $\sum_a \grad\pi(a\mid s)\,q_\pi(s,a)$，一模一样。所以这个\textbf{通项我们基本上就找出来了}。
+
+当然，如果你不太相信，你还可以继续——把下一层的 $s'$ 再展到 $s''$（走两步），它肯定也可以用同样的
+$\Pr(s\to x,2,\pi)$ 来表达。
+
+\subsection{第十步：写成对步数的无穷求和}
+
+这样的话，我们最后就可以把整个 $\grad v_\pi(s)$ 写成"\textbf{对步数求和}"的统一形式。
+我可以这样想：它就等于
+\[
+\grad v_\pi(s)=\sum_{x\in\S}\ \sum_{k=0}^{\infty}\Pr(s\to x,\,k,\,\pi)\ \sum_a \grad\pi(a\mid x)\,q_\pi(x,a),
+\]
+也就是再加一个对步数 $k$ 的连加号，从零走几步嘛——\textbf{从 $0$ 到正无穷}。
+
+为什么要到正无穷呢？其实这里我们讨论的是\textbf{分幕（episodic）}的情形，它完全可以只走到第 $T-1$ 步就够了，
+后面就不用再往后走了，往后走也没用——后面那些步的概率肯定是\textbf{零}。严格来讲，分幕的话这儿其实应该到 $T-1$。
+那你说你走大 $T$ 步、$T+1$ 步、走到后面，你也可以走，所以这样写其实是一个\textbf{更广泛}的写法——
+是为了和后续\textbf{连续型、不分幕}的那种情况去\textbf{衔接、迎合}它。我们写这个正无穷肯定没有问题，
+因为你当然可以写它走了 $k+1$ 步、$k+2$ 步，但概率肯定是零，所以其实等于没有加，无所谓，这样写肯定不会错。
+
+OK，这样的话，策略梯度定理的式子就基本上写出来了。
+
+\subsection{第十一步：代回 $s_0$，引出状态分布 $\mu(s)$}
+
+接下来按照"前置代帧"的思路，我们就可以把 $s_0$ 给它\textbf{带进去}。$s_0$ 代进去之后，
+它实际上就是这个 $\eta(s)$（访问次数 / 期望逗留）出来了，而 $\eta(s)$ 归一化之后就相当于 $\mu(s)$ 出来了。我们带进去试一下。
+
+下面我们就来看\textbf{真正的、最后的} $J(\theta)$ 的梯度，也就是 $\grad v_\pi(s_0)$
+（初始状态取 $s_0$）。前面那一段就是普通的推导，这个时候我直接把 $s_0$ 代入：把初始状态换成 $s_0$，其他都一样：
+
+\[
+\grad J(\theta)=\grad v_\pi(s_0)
+=\sum_{x\in\S}\ \sum_{k=0}^{\infty}\Pr(s_0\to x,\,k,\,\pi)\ \sum_a \grad\pi(a\mid x)\,q_\pi(x,a).
+\]
+
+这个时候你看，原来的那个 $s$ 已经没了，因为初始已经变成 $s_0$ 了。既然初始变成 $s_0$，
+那 $x$ 我们还是想用 $s$ 来写——$s$ 更符合我们的直觉。所以这里面的 $x$ 又可以\textbf{变回} $s$，完全可以，
+这就跟变奏曲一样来回变，但内在都是有规律的。换回来以后：
+
+\[
+\grad J(\theta)=\sum_{s\in\S}\underbrace{\sum_{k=0}^{\infty}\Pr(s_0\to s,\,k,\,\pi)}_{=\,\eta(s)}\ \sum_a \grad\pi(a\mid s)\,q_\pi(s,a).
+\]
+
+我们看一下：中间这一部分 $\sum_{k=0}^{\infty}\Pr(s_0\to s,k,\pi)$ 就是 $\eta(s)$。
+$\eta(s)$ 的定义就是从 $s_0$ 到 $s$（在所有步数上）累计的那个量——也就是 $s$ 这个状态平均被访问到的次数。
+你看，它对各个步数 $k$ 求和，正好就是"从起点出发、不管走几步、落到 $s$ 的总的访问期望"，
+这跟我们一开始在板书右边写的那张\textbf{平均次数}小表格是完全对得上的。
+（这里 $k$ 从 $0$ 到 $T-1$ 还是到正无穷其实无所谓，前面已经解释过，分幕情况下后面那些步概率为零，所以两者相等。）
+另外多说一句，$\eta(s)$ 自身其实也满足一个\textbf{递归式}：一个状态被访问的次数，等于它作为初始状态被访问的次数，
+再加上从其它各个状态 $\bar s$ 一步转移过来的次数之和，即 $\eta(s)=h(s)+\sum_{\bar s}\eta(\bar s)\sum_a\pi(a\mid\bar s)p(s\mid\bar s,a)$，
+这就是板书右下角那一行写的东西。我们这里直接用它的"对步数求和"形式就够了。
+
+\subsection{第十二步：归一化为 $\mu(s)$，丢掉常数因子，得到正比关系}
+
+所以我可以直接写 $\sum_s \eta(s)$，然后这里头用 $\eta(s)$ 来代替；$\eta(s)$ 再除以一个\textbf{归一化因子}
+$\sum_{s'}\eta(s')$，就变成了状态分布 $\mu(s)$。所以很显然，我可以\textbf{先乘以一个、再除以一个}
+同样的归一化因子：把 $\sum_{s'}\eta(s')$ 提到外边去，那剩下的 $\dfrac{\eta(s)}{\sum_{s'}\eta(s')}$ 就是 $\mu(s)$
+本身了，我就跳一步直接写 $\mu(s)$：
+
+\[
+\grad J(\theta)=\Big(\sum_{s'}\eta(s')\Big)\sum_{s}\frac{\eta(s)}{\sum_{s'}\eta(s')}\sum_a \grad\pi(a\mid s)\,q_\pi(s,a)
+=\Big(\sum_{s'}\eta(s')\Big)\sum_{s}\mu(s)\sum_a \grad\pi(a\mid s)\,q_\pi(s,a).
+\]
+
+这个时候，前面那个归一化因子 $\sum_{s'}\eta(s')$ 是一个\textbf{常数}。所以呢，我们实际上\textbf{并不特别关心}这个常数。
+为什么呢？因为我们要算的是 $J(\theta)$ 的梯度，但我们更关心的实际上是这个梯度的\textbf{方向}——
+不管是梯度上升还是梯度下降，你要的就是那个方向；至于梯度的那个\textbf{范数、大小}，其实并不重要，
+因为它无论是多少都无所谓，可以被\textbf{步长（学习率）}给吸收进去。所以我们更关心方向，
+这个常数因子我们就可以\textbf{省略掉}、不去管它。
+
+于是这样的话，我们就只剩一个这样的式子，可以写成\textbf{正比于}（$\propto$）这个符号。这样我们的结论最终就出来了：
+
+\begin{tcolorbox}[colback=cgreen!5,colframe=cgreen!60!black,title=\textbf{策略梯度定理（Policy Gradient Theorem）}]
+\[
+\boxed{\;\grad J(\theta)\ \propto\ \sum_{s}\underbrace{\mu(s)}_{\text{状态分布}}\sum_a q_\pi(s,a)\,\grad\pi(a\mid s,\theta)\;}
+\]
+\end{tcolorbox}
+
+\subsection{尾声：对数似然技巧与期望形式}
+
+到这里推导其实就没有完，我们可以把结论写大一点：右边这一串，其中前面 $\mu(s)$ 是一个概率分布、是\textbf{状态分布}；
+后面一部分，一个是\textbf{策略的梯度} $\grad\pi(a\mid s,\theta)$，一个是\textbf{价值函数} $q_\pi(s,a)$。
+最后就是这么一个关系。
+
+这个结论还可以借助一个常用的\textbf{对数似然技巧（log-likelihood trick）}写成期望形式。
+我们利用恒等式
+\[
+\grad\pi(a\mid s,\theta)=\pi(a\mid s,\theta)\,\frac{\grad\pi(a\mid s,\theta)}{\pi(a\mid s,\theta)}
+=\pi(a\mid s,\theta)\,\grad\ln\pi(a\mid s,\theta),
+\]
+把 $\grad\pi=\pi\,\grad\ln\pi$ 代回去，于是对 $s$ 的求和（带 $\mu(s)$）和对 $a$ 的求和（带 $\pi(a\mid s)$）
+就正好凑成了在策略 $\pi$ 下的\textbf{期望}：
+
+\begin{tcolorbox}[colback=cblue!5,colframe=cblue!60!black,title=\textbf{策略梯度定理的期望形式}]
+\[
+\grad J(\theta)\ \propto\ \sum_s\mu(s)\sum_a \pi(a\mid s,\theta)\,q_\pi(s,a)\,\grad\ln\pi(a\mid s,\theta)
+=\E_\pi\!\big[q_\pi(S,A)\,\grad\ln\pi(A\mid S,\theta)\big].
+\]
+\end{tcolorbox}
+
+这个期望形式特别重要：因为它写成了 $\E_\pi[\cdot]$ 的样子，我们就可以用\textbf{采样}的办法去估计这个梯度，
+而采样得到的样本恰好就服从 $\mu$（状态出现的分布）和 $\pi$（动作选择的分布）——这正是下一节 REINFORCE 等
+策略梯度算法的出发点。
+
+% =====================================================================
+\section{REINFORCE：蒙特卡洛策略梯度}
+
+\begin{quote}
+\small\itshape 这一节接着上一节继续讲，主题是 REINFORCE。这一节其实比较短，因为它完全借用了上一节的结论——
+也就是策略梯度定理。所以上一节那个结论你一定要理解，要是不理解的话，下面的内容是没办法进行下去的。
+我们这一节做的事情，就是把策略梯度定理里那个 $q_\pi$ 用蒙特卡洛回报 $G_t$ 去估计，
+最后得到一个可以直接采样、直接做梯度上升的更新公式，这就是蒙特卡洛策略梯度方法 REINFORCE。
+\end{quote}
+
+\subsection{从策略梯度定理出发}
+
+OK，那我们这一节就接着来讲，讲的就是 REINFORCE。这一节其实比较短，对吧，它其实就是借用上一节的这个结论。
+所以上一节这个结论你一定要理解，你要是不理解的话，下面是没有办法进行的，对吧。
+
+那我们先看一下上一节得到的那个结论。我们说过，目标函数的梯度 $\grad J(\theta)$，它其实就等于 $\grad V_\pi(s_0)$，
+而它\textbf{正比于}下面这个式子：
+\[
+\grad J(\theta)=\grad V_\pi(s_0)\ \propto\ \sum_{s}\mu(s)\sum_{a}\grad\pi(a\mid s)\,q_\pi(s,a).
+\]
+我们来看一下，它正比于这个\textbf{概率分布} $\mu(s)$。这个 $s$ 的话，其实就是指的 $s_1,s_2,s_3,s_4,s_5$，对吧，
+就五种状态。它的分布现在我们就用这个 $\mu(s)$ 来表达了。这一段含义刚才已经解释过了，我们就不必纠结了。
+然后它就有这么一个概率分布，这个 $\mu(s)$ 代表的就是\textbf{状态 $s$ 它所对应的那个概率值}，对吧。
+那后面的话，其实就是那个具体的式子——对每个动作 $a$，是 $\grad\pi(a\mid s)$ 乘以 $q_\pi(s,a)$，再对 $a$ 求和。
+
+\subsection{把求和写成期望：先处理状态 $s$}
+
+那这个时候呢，我们实际上可以把这个式子做一个改写。因为你看啊，这外面是关于 $s$ 的一个\textbf{求和符号}，
+然后这个 $\mu(s)$ 是关于 $s$ 的\textbf{概率值}。既然有"概率值乘以求和"这种形式，我们就直接可以把它给写成\textbf{期望}的形式，
+对吧，写成期望的形式，我们就可以把这个对 $s$ 的求和符号给它去掉了，对不对。换成一个大写的 $\E$。
+它当然还是在 $\pi$ 的那个作用下，对不对——策略还是这个 $\pi$，不会变，对吧。所以外面这个对 $s$ 的求和这一部分就消掉了。
+
+消掉之后，那这个 $s$ 怎么办呢？因为这个 $s$ 你看，它是不定的，它是\textbf{实例化的}一个状态；
+但是这个状态 $s$ 呢，它实际上还可以取很多种可能，对吧。所以呢我们这儿，你就只能用一个\textbf{随机变量}来表达了——
+因为你不用随机变量、不写成期望的形式，你就必须把那个求和号留着；既然写成期望，里头就得用随机变量。
+所以说这里面的话，其实就把 $\pi(a\mid s)$ 里的 $s$、把 $q_\pi(s,a)$ 里的 $s$，都换成一个随机变量，
+我们就假定它是 $S_t$，也就是\textbf{大 $t$ 时刻}的状态。
+
+为什么可以随便假定一个时刻 $t$ 呢？因为你在每一个时刻，刚才已经说过了，它在每一个时刻你都可以认为这个概率
+（指 $\mu$ 那个分布）是一样的，比方说都是 $0.1$ 之类的。所以我们就假定是 $S_t$ 时刻，无所谓的。
+于是 $q_\pi$ 里面也是写成 $q_\pi(S_t,a)$。这样就得到：
+\[
+\grad J(\theta)\ \propto\ \E_\pi\!\left[\,\sum_{a}\grad\pi(a\mid S_t)\,q_\pi(S_t,a)\,\right].
+\]
+我们为什么要把它给写成期望的形式呢？很简单，因为我们就想用\textbf{采样}的方法，对吧。期望我们说过，
+期望如果不好求的话，我们可以直接通过采样的方法，然后去求平均值，对吧。所以呢，我们这就直接用期望来表达，对不对。
+
+\subsection{再处理动作 $a$：除以再乘 $\pi$}
+
+同样，这里面你看，还有一个对 $A$（动作）的求和号，就是里面那个 $\sum_a$。我也想把这个具体的动作 $a$ 给它消掉，对吧，
+那我们就用大 $A_t$ 来表达。为了实现我们这个思路的话，你必须还得把 $A$ 它所对应的概率分布给\textbf{凑出来}——
+这个动作 $A$ 的概率分布，它当然就是指那个策略本身了，对不对，也就是 $\pi(a\mid S_t)$。
+
+可是原来的式子里 $\grad\pi(a\mid S_t)$ 前面并没有这么一个 $\pi(a\mid S_t)$ 的因子。没关系，
+我必须得先\textbf{乘以一个}这个 $A$ 的概率分布，对吧，先乘以一个，\textbf{再除以一个}不就完了吗，对不对，
+乘一个再除一个，值不变。然后其他的照抄，对吧，这是这个梯度。也就是说这一部分，实际上就是\textbf{如法炮制}：
+\[
+\grad J(\theta)\ \propto\ \E_\pi\!\left[\,\sum_{a}\pi(a\mid S_t)\cdot
+\frac{\grad\pi(a\mid S_t)}{\pi(a\mid S_t)}\,q_\pi(S_t,a)\,\right].
+\]
+我们还可以继续往后写，把它也\textbf{吸到那个期望里头}去，对吧。反正期望里头，你只要满足这种形式
+（前面是某个动作的概率分布 $\pi(a\mid S_t)$，对 $a$ 求和），都是可以写进去、收进期望的。
+写进去的话，这个对 $a$ 的求和号这儿就又消掉了，对吧。那这里面的 $A$ 呢，就统一变成这个大 $A_t$，对吧：
+\[
+\grad J(\theta)\ \propto\ \E_\pi\!\left[\,
+\frac{\grad\pi(A_t\mid S_t)}{\pi(A_t\mid S_t)}\,q_\pi(S_t,A_t)\,\right].
+\]
+如果搞成这样的一个形式的话，其实这个时候我们就可以采用\textbf{蒙特卡洛方法}了——直接就可以对这个值进行采样，
+$q_\pi(S_t,A_t)$ 这个东西就可以表达出来了，对不对。
+
+\subsection{引入 $\log$：更简洁的写法}
+
+一般情况下，我们会把这里面这个式子写成一个更简化的式子。我们可以\textbf{引入一个 $\log$}，
+把 $\dfrac{\grad\pi(A_t\mid S_t)}{\pi(A_t\mid S_t)}$ 写成 $\grad\log\pi(A_t\mid S_t)$。
+这就是一个变换而已，也没有什么东西，对不对，就是说它更简洁一点，对吧。
+\[
+\grad J(\theta)\ \propto\ \E_\pi\!\left[\,
+\grad\log\pi(A_t\mid S_t)\,q_\pi(S_t,A_t)\,\right].
+\]
+因为你看，你对它求梯度——是一个 $\log$ 函数去求梯度，对它求梯度，那肯定是先出来一个 $\dfrac{1}{\pi}$
+（即 $\pi$ 分之一），然后再乘以对这个 $\pi$ 求梯度。这样的话，其实跟前面那个分式是完全一样的，
+只不过 $\grad\log\pi$ 写起来更紧凑。这一步只是个恒等变换。
+
+\subsection{用 $G_t$ 替换 $q_\pi$：蒙特卡洛估计}
+
+接下来这一步是 REINFORCE 的关键。因为这个 $\pi$ 的形式我们是知道的（它是我们参数化设计出来的），
+所以 $\grad\log\pi$ 我们能算；剩下的就是这个 $q_\pi(S_t,A_t)$ 怎么办。我们可以直接把它\textbf{写成大 $G_t$}。
+为什么可以这样替换呢？因为根据 $q_\pi$ 的定义，其实就可以得到——比如说我们曾经讲过，
+$q_\pi(s,a)$ 它的定义其实就是对回报 $G_t$ 的一个\textbf{期望}：
+\begin{align*}
+q_\pi(s,a)&\triangleq \E_\pi\!\left[\,G_t \mid S_t=s,\ A_t=a\,\right]
+\qquad(\text{实例化的写法}),\\[2pt]
+q_\pi(S_t,A_t)&=\E_\pi\!\left[\,G_t \mid S_t,\ A_t\,\right]
+\qquad(\text{没有实例化的写法}).
+\end{align*}
+因为它这都已经实例化了，所以我们就有 $S_t=s$、$A_t=a$，对吧。当然也可以写成那个没有实例化的形式，
+比如说就是这个 $\E_\pi[G_t\mid S_t,A_t]$。
+
+所以说你看，我这个 $q_\pi$ 等于一个期望、里面是大 $G_t$，而它\textbf{外面}（整个策略梯度公式）也已经有一个期望 $\E_\pi$ 了。
+其实无所谓的——\textbf{均值的均值还是均值嘛}，本质还是它，所以这个 $q_\pi$ 可以直接用大 $G_t$ 给它替换掉。
+替换掉的话，我们就直接可以采样了，对不对。那我可以把这个大 $G_t$ 提到前面去，然后乘以后面这一部分 $\grad\log\pi$：
+\[
+\grad J(\theta)\ \propto\ \E_\pi\!\left[\,G_t\,\grad\log\pi(A_t\mid S_t)\,\right].
+\]
+这样的话，我们就可以直接用\textbf{蒙特卡洛采样}的方法了，对吧。然后呢，这个期望就可以用一次采样的样本去
+\textbf{约等于}它，对不对，就可以约等于了。
+
+这个大 $G_t$ 是我们\textbf{算出来、统计出来}的。比方说时刻 $t$，假设我们每一轮关心的 $t$ 都是 $t=1$，
+那实际上就是说每一幕我们关心的都是从第一刻开始数的话，那这个 $G_t$ 也就是 $G_1$，对吧。
+$G_1$ 的话，你必须得把这一幕的大 $T$ 给它走完——采样你必须走大 $T$ 步，对吧，
+你一直走到 $S_T$ 这个终结态（终止状态），然后我们这个回报值才能统计出来，$G_1$ 的值才能算出来，对不对。
+
+\subsection{补上参数 $\theta$：严格的写法}
+
+那 $\grad\log\pi$ 这一部分的话，实际上是跟参数 $\theta$ 有关系的。当然我们前面为了方便，一直都没有把 $\theta$ 写出来。
+实际上这个策略 $\pi$ 呢，我们以前已经假设过，它是\textbf{参数化}的、是用 $\theta$ 来参数化的。所以严格起见的话，
+其实这里面应该把 $\theta$ 写进去，也就是写成 $\grad\log\pi(A_t\mid S_t;\theta)$。再把整个式子写一遍：
+\[
+\grad J(\theta)\ \propto\ \E_\pi\!\left[\,G_t\,\grad\log\pi(A_t\mid S_t;\theta)\,\right].
+\]
+
+\subsection{REINFORCE 的更新公式}
+
+那么最终，我们用\textbf{梯度上升}来更新参数。比如说这是第 $t+1$ 步，那它就应该等于第 $t$ 步的 $\theta$ 加上
+学习率 $\alpha$ 乘以这个梯度方向，对吧。我们一般情况下用\textbf{增量}的这种方法——增量更新嘛，
+那我就不用再把外面那个期望（求平均）显式写出来，直接用一个采到的大 $G_t$ 就够了，对不对。
+所以这里面这个 $\theta$ 当然是第 $t$ 步的 $\theta_t$；严格讲，$\pi$ 里面这个参数也应该写上 $\theta_t$，对吧：
+\[
+\boxed{\,\theta_{t+1}=\theta_t+\alpha\,G_t\,\grad\log\pi(A_t\mid S_t,\theta_t)\,}
+\]
+这就是 REINFORCE（蒙特卡洛策略梯度）的参数更新公式。它的含义很直观：沿着 $\grad\log\pi(A_t\mid S_t,\theta_t)$
+这个方向，也就是"让被采到的动作 $A_t$ 的对数概率增大"的方向去走；而走多远、是往正方向还是往反方向，
+则由这一幕里实际拿到的回报 $G_t$ 来加权——回报大就大步往这个动作靠拢，回报小（甚至为负）就反着调。
+
+\medskip
+\noindent\textbf{说明（折扣因子 $\gamma^t$）。}\ 如果我们关心的不是从 $t=1$ 开始、而是一般的时刻 $t$，
+那么由折扣的累积，更新里其实还应该带上一个 $\gamma^t$ 的因子（讲师提到"这个其实也应该加上"）。
+写成最常见的带折扣版本就是：
+\[
+\theta\ \leftarrow\ \theta+\alpha\,\gamma^{\,t}\,G_t\,\grad\log\pi(A_t\mid S_t,\theta).
+\]
+
+\subsection{算法流程：REINFORCE（蒙特卡洛策略梯度）}
+
+把上面这一套整理成一个完整的算法，就是下面这个样子。它的核心特点是：\textbf{先采一整幕、再回头逐步更新}——
+因为 $G_t$ 必须等这一幕走到终止态、回报全部算出来之后才能得到，所以它是一个\textbf{回合制（episodic）}的、
+\textbf{无模型（model-free）}的方法。
+
+\begin{tcolorbox}[colback=gray!4,colframe=black!70,title=\textbf{REINFORCE：蒙特卡洛策略梯度（Monte-Carlo Policy Gradient）}]
+\textbf{输入：}一个可微的参数化策略 $\pi(a\mid s,\theta)$；学习率 $\alpha>0$；折扣因子 $\gamma$。\\[2pt]
+\textbf{初始化：}策略参数 $\theta$（任意初始化，例如 $\theta\leftarrow\mathbf{0}$）。
+\begin{enumerate}[leftmargin=2.2em,itemsep=2pt]
+  \item \textbf{重复}（对每一幕 episode）：
+  \begin{enumerate}[label=(\alph*),leftmargin=1.8em,itemsep=2pt]
+    \item 按照当前策略 $\pi(\cdot\mid\cdot,\theta)$ 完整\textbf{采样一幕}轨迹，直到终止态 $S_T$：
+    \[
+      S_0,A_0,R_1,\;S_1,A_1,R_2,\;\dots,\;S_{T-1},A_{T-1},R_T .
+    \]
+    \item \textbf{对该幕的每一个时刻} $t=0,1,2,\dots,T-1$：
+    \begin{itemize}[leftmargin=1.4em,itemsep=1pt]
+      \item 统计从 $t$ 起的回报 $\displaystyle G_t=\sum_{k=t+1}^{T}\gamma^{\,k-t-1}R_k$；
+      \item 做一步梯度上升更新：
+      \[
+        \theta\ \leftarrow\ \theta+\alpha\,\gamma^{\,t}\,G_t\,\grad\log\pi(A_t\mid S_t,\theta).
+      \]
+    \end{itemize}
+  \end{enumerate}
+\end{enumerate}
+\textbf{输出：}收敛后的策略参数 $\theta$（即近似最优策略 $\pi(\cdot\mid\cdot,\theta)\approx\pi_*$）。
+\end{tcolorbox}
+
+\medskip
+好，关于 REINFORCE，我们这一节就到这里。它的全部精神，就是：从策略梯度定理出发，把里面的两次求和（对 $s$、对 $a$）
+都凑成期望，再用一次采样得到的 $G_t$ 去无偏地估计 $q_\pi$，最后落到一个简单的增量式梯度上升更新上。
+
+% =====================================================================
+\section{带基线的 REINFORCE 与 Actor-Critic}
+
+\begin{quote}
+\small\itshape 本节是策略梯度这一章的收尾。我们只剩两小节，都比较简单，就大概过一下：13.4 节是给前面介绍过的
+REINFORCE 加一个\textbf{基线（baseline）}，目的是在不引入偏差的前提下减小方差；13.5 节是
+\textbf{Actor-Critic（演员—评论家）}方法，它把 REINFORCE with baseline 里那个完整的回报 $G_t$
+换成了带自举（bootstrapping）的形式，从而把 actor（策略）和 critic（价值函数）耦合在一起。
+连续问题与资格迹的部分我们就跳过了。
+\end{quote}
+
+\subsection{这一章的收尾：再加一个 baseline}
+
+好，大家好。我们剩余的这两节的话，我们就来看一下，因为比较简单，我们就大概过一下。
+那 13.4 的话，是介绍给它加一个 baseline——对吧，给前面介绍过的 REINFORCE，然后加一个 baseline。
+
+加 baseline，它的目的也很明确。第一个是：首先它比 REINFORCE 更 formal、更标准一点。就是说，
+\textbf{REINFORCE 可以看作是 REINFORCE with baseline 的一个特殊形式}。
+
+那它这个 baseline 到底啥意思呢？baseline 这个意思就是说，它要减掉一个——让这个 $q_\pi(s,a)$ 减掉一个 $b(s)$。
+那 $b(s)$ 的话，显然这里面的话是和 $a$ 这个动作（action）是\textbf{没有关系}的；或者你也可以让 $b(s)$ 是一个常数。
+但总而言之，它\textbf{不能和 $A$ 有关系}。
+
+\medskip
+我们把带基线的策略梯度定理（policy gradient theorem with baseline）写出来。原来的策略梯度定理
+里面是用动作价值 $q_\pi(s,a)$；现在我们把它推广一下，允许减去一个任意的基线 $b(s)$，对动作价值做一个\emph{比较}：
+\begin{equation*}
+\grad J(\bs\theta)\ \propto\ \sum_{s}\mu(s)\sum_{a}\bigl(q_\pi(s,a)-b(s)\bigr)\,\grad\pi(a\mid s,\bs\theta).
+\tag{13.10}
+\end{equation*}
+
+\subsection{为什么要减掉 $b(s)$：原生 REINFORCE 方差太大}
+
+原因其实很简单。我们为什么要给它减掉一个 $b(s)$ 呢？原因是因为 REINFORCE——原生的这个 REINFORCE 本身啊，
+它的\textbf{方差太大了}。
+
+为什么方差大呢？因为它采用的是纯粹的蒙特卡洛采样方法。\textbf{纯粹的蒙特卡洛采样方法，就没有方差不大的}。
+为什么呢？因为首先我们的这个状态啊、以及这个动作，它的整个的这个空间（space）呢，可能会非常巨大——就是我们面临的实际问题的话，
+一般都会非常巨大。当然，具体情况到底有多大，那得具体情况继续讨论，对吧。有的甚至还是连续的——对吧，连续的，
+它空间本身就是连续的，action space 它就是连续的，对吧。
+
+那这样的话，你去用采样的这种方法的话——采样这种方法当然可以用，但是不能作为一个……你不能用一个纯粹的采样方法。
+就是说你可以用它，但它只是一个\textbf{补充的手段}，它不能作为一个主力，对吧。
+
+所以，所以我们这个加 baseline，一个首要的目的的话，就是\textbf{为了减小方差}。不过也只是在一定程度上可以减小方差而已，对吧。
+它从本质上来讲，它仍然没有办法弥除掉这个方差大的这个问题，对吧。OK。
+
+那当 $b(s)$，它当然可以是常数。当 $b(s)=0$ 的时候呢，它其实就退化成了这个 REINFORCE，对吧。
+所以其实 \textbf{REINFORCE 是 REINFORCE with baseline 的一种特殊情况}。
+
+\subsection{从数学上看：减 $b(s)$ 不引入偏差（期望仍为 0）}
+
+那从数学层面上来看的话，你看这部分：这个 $b(s)$ 也要求它和 $a$ 是没有关系的。那假如说它和 $a$ 没有关系的情况下，
+我们看这个 $b(s)$ 呢，它就可以提到这个连加号的前面去，对吧——提到这个连加号的前面。
+
+然后呢，这一步的话，就是说\textbf{梯度和连加号也可以交换次序}，对吧。交换完次序之后呢，你就会发现，
+它这里面的话，实际上关于这个连加号的，就变成了里面这个东西——对不对，就直接和这个 $\pi(a\mid s)$ 合在一起了。
+那这个的话，其实它肯定就\textbf{等于 1} 了。为什么呢？因为这个 $\pi(a\mid s)$，它本身就是关于 $A$ 的一个条件概率分布——
+它就是一个概率分布，所以它（对所有 $a$ 求和）肯定等于 1。它等于 1 的话，那你再对 1 这样一个常数去求梯度的话，那它就等于 0 了：
+\begin{equation*}
+\sum_{a} b(s)\,\grad\pi(a\mid s,\bs\theta)
+= b(s)\,\grad\sum_{a}\pi(a\mid s,\bs\theta)
+= b(s)\,\grad 1 = 0.
+\end{equation*}
+
+所以呢，加个 $b(s)$ 的话，\textbf{期望仍然为 0}，就是期望仍然不变，对吧。那这样的话就比较理想嘛，对不对：
+一方面，对这个整个的估计量，它的\textbf{期望并不变（不引入偏差）}；但另一方面呢，又能在一定程度上去\textbf{减小方差}。
+所以呢，还是比较划算的。
+
+\subsection{带基线的 REINFORCE 更新式}
+
+然后呢，这个呢，如法炮制——然后把这个 $b$、它这个梯度迭代式子也可以写出来，也就是减去这个 $b(S_t)$ 就可以了。
+推导的话其实就不用推了，和前面是一样的。我们得到的，就是一个带一般基线的、新版本的 REINFORCE 更新规则：
+\begin{equation*}
+\bs\theta_{t+1}\ \doteq\ \bs\theta_{t}+\alpha\,\bigl(G_t-b(S_t)\bigr)\,
+\frac{\grad\pi(A_t\mid S_t,\bs\theta_t)}{\pi(A_t\mid S_t,\bs\theta_t)}.
+\tag{13.11}
+\end{equation*}
+由于基线可以一致地取为 0，所以这个更新是 REINFORCE 的一个严格推广。
+
+\medskip
+然后这里面值得说的一点的话，就是这个 $\hat v(S_t,\mathbf w)$。这个 $\hat v(S_t,\mathbf w)$ 本身呢，
+它实际上\textbf{也是一个近似}了，对不对。你看它加了一个 hat，就 $\hat v(S_t,\mathbf w)$。也就是说，
+在实际情况下，我们这个值往往呢，也并不是直接求出来的，这个值的话其实也是一个近似了，对不对。
+这就用那个常规的、那个价值（函数）学习方法就可以——就是一个简单的\textbf{函数拟合}。
+
+\medskip
+对基线最自然的一个选择，就是把它取成状态价值的一个估计 $\hat v(S_t,\mathbf w)$，其中 $\mathbf w\in\mathbb R^{d}$
+是一个权重向量。于是把 $b(S_t)=\hat v(S_t,\mathbf w)$ 代进 (13.11) 就得到带基线的 REINFORCE：
+$\bs\theta$ 由策略梯度去学，$\mathbf w$ 由一个简单的（蒙特卡洛）函数拟合去学。在书上图 13.2 那个 short-corridor
+gridworld 的例子里可以看到：给 REINFORCE 加一个基线，能让它学得快很多（带基线的曲线明显比不带基线的收敛得快）。
+
+好，这个加 baseline 的话，我们就到这里。
+
+\subsection{Actor-Critic：value-based 与 gradient-based 的交叉}
+
+然后呢，我们看一下这个 13.5 节——Actor-Critic methods。
+
+那从整体上来看的话，这个 Actor-Critic methods 的话，它实际上应该是属于它俩的一个\textbf{交叉}：
+一个是 value based 的——比如说左边这个，我们可以认为是 value based 的；那右边的话，我们可以认为是 gradient based 的；
+那这中间这个交叉、这一部分的话，就是 Actor-Critic。
+
+\begin{center}
+\begin{tikzpicture}[>=Stealth,font=\small]
+  \node[draw,ellipse,minimum width=3cm,minimum height=1.7cm] (v) at (0,0) {Value based};
+  \node[draw,ellipse,minimum width=3cm,minimum height=1.7cm] (g) at (2.4,0) {Gradient based};
+  \node[font=\bfseries] at (1.2,-1.45) {Actor-Critic（交叉部分）};
+  \node[anchor=west] at (4.7,0.4) {\textbf{actor} $\to$ 策略 $\pi$（参数 $\bs\theta$）};
+  \node[anchor=west] at (4.7,-0.4) {\textbf{critic} $\to$ 价值函数 $\hat v$（参数 $\mathbf w$）};
+\end{tikzpicture}
+\end{center}
+
+其中呢，这个 actor 呢，其实相当于梯度——说错了，应该相当于\textbf{策略}；这 critic 的话，当然是\textbf{价值函数}了，
+对不对，这个 value、value function，对吧。
+
+\subsection{核心想法：把 $G_t$ 换成带自举的 $G_{t:t+1}$}
+
+它这个想法其实比较简单，想法其实是在刚刚讲过的这个 REINFORCE with baseline 方法上做了一些改进而已。
+
+REINFORCE with baseline 的话，这边这一部分，实际上是标准的这个大 $G_t$——对吧，大 $G_t$ 然后减去这个价值函数的一个近似
+$\hat v(S_t,\mathbf w)$（我仍然写一下）。到了 Actor-Critic，它这里面就变了：它这里面就变成了 $G_{t:t+1}$，
+就是从小 $t$ 到小 $t+1$。这个呢，实际上是我们这本书提出来的一个新的符号，他自己在那个附录里面应该能找着吧。
+
+我们可以解释一下，意思就是说：它指的还是那个整体的那个 $G$（回报），还是那个 $G$，但是呢，
+\textbf{只有从 $t$ 到 $t+1$ 这一步是真实的、是真的}，其他时刻——剩余的其他时刻，比如说 $t+2$ 啊，一直到大 $T$ 啊——
+就采用\textbf{自举（bootstrapping）}的思想、自举的方法、自举的手法，对吧。
+
+换句话说，这个意思其实和我们前面讲过的那个是一模一样的：就是\textbf{从 MC 到 TD} 的那个做法，实际上是一模一样。
+MC 的话，就是直接老老实实走大 $T$（一整幕），对吧，走到那个大 $T$ 时刻，然后把那个 $G_t$ 给求出来，然后用这个 $G_t$；
+而 TD 的话，假如是策略评估的话，我们其实就是说，它是 $R_{t+1}$，然后再加上一个 $\gamma$，然后 $\hat v(S_{t+1})$，对吧——
+用的实际上是这样的一个东西，这个 $\hat v(S_{t+1})$，实际上就是价值函数的一个评估了，对不对。
+
+所以这就引出了\textbf{一步（one-step）Actor-Critic}的更新——它把 REINFORCE 里那个完整回报 $G_t$，
+换成了带一步真实收益、其余自举的 one-step return（并以一个学到的状态价值函数作为基线）：
+\begin{align*}
+\bs\theta_{t+1}
+&\doteq \bs\theta_{t}+\alpha\,\bigl(G_{t:t+1}-\hat v(S_t,\mathbf w)\bigr)
+   \frac{\grad\pi(A_t\mid S_t,\bs\theta_t)}{\pi(A_t\mid S_t,\bs\theta_t)}
+   \tag{13.12}\\[2pt]
+&= \bs\theta_{t}+\alpha\,\bigl(R_{t+1}+\gamma\,\hat v(S_{t+1},\mathbf w)-\hat v(S_t,\mathbf w)\bigr)
+   \frac{\grad\pi(A_t\mid S_t,\bs\theta_t)}{\pi(A_t\mid S_t,\bs\theta_t)}
+   \tag{13.13}\\[2pt]
+&= \bs\theta_{t}+\alpha\,\delta_t\,
+   \frac{\grad\pi(A_t\mid S_t,\bs\theta_t)}{\pi(A_t\mid S_t,\bs\theta_t)}.
+   \tag{13.14}
+\end{align*}
+所以这里面其实唯一一点费解的地方，就是它这个 $G_{t:t+1}$ 的定义，对不对。其余的你根本就不用关心这个 $G_t$ 到底是个啥——
+你直接看下面这一部分，就是 (13.13)、(13.14) 这部分的话，就啥都清楚了，对吧。其中
+\[
+\delta_t \doteq R_{t+1}+\gamma\,\hat v(S_{t+1},\mathbf w)-\hat v(S_t,\mathbf w)
+\]
+就是我们前面讲过的 \textbf{TD 误差}，它在这里充当了那个\textbf{优势（advantage）}的角色。
+
+\subsection{\texorpdfstring{actor 更新 $\bs\theta$，critic 更新 $\mathbf w$：相互支撑、协同发展}{actor 更新 theta，critic 更新 w：相互支撑、协同发展}}
+
+所以说从总体上看的话，它这个 actor 的话、这 policy 的话，它实际上是学习一个 $\bs\theta$、关于 policy 的一个参数；
+这个 value 的话，它是学习的一个 $\mathbf w$，对吧，也就是价值函数的一个参数。然后两者呢，呃，各搞各的、各学各的。
+
+你看，这个是下面的一个算法，对吧，这个写的也很清楚：你看这一步的话，就是这个价值函数的 $\mathbf w$（critic 更新）；
+这一步的话，就是策略梯度，它对应的那个策略的那个参数 $\bs\theta$（actor 更新），对吧。两者同时学习——
+呃，各学各的，但呢，总体啊又处在这个整体的算法框架里，算法框架的话就还是这个\textbf{梯度上升}，对吧。
+
+\begin{tcolorbox}[colback=gray!4,colframe=black!70,title=\textbf{一步 Actor-Critic（分幕式，估计 $\pi_{\bs\theta}\approx\pi_*$）},
+breakable,fonttitle=\bfseries,boxrule=0.6pt]
+\textbf{输入：} 一个可微的策略参数化 $\pi(a\mid s,\bs\theta)$\\
+\textbf{输入：} 一个可微的状态价值函数参数化 $\hat v(s,\mathbf w)$\\
+\textbf{参数：} 步长 $\alpha^{\bs\theta}>0,\ \alpha^{\mathbf w}>0$\\
+初始化策略参数 $\bs\theta\in\mathbb R^{d'}$ 与状态价值权重 $\mathbf w\in\mathbb R^{d}$（如取 $\mathbf 0$）\\[4pt]
+\textbf{对每一幕循环：}
+\begin{enumerate}[leftmargin=2.2em,itemsep=2pt,topsep=2pt]
+  \item 初始化 $S$（本幕的第一个状态）
+  \item $I\leftarrow 1$
+  \item \textbf{当 $S$ 不是终止状态时循环（对每一步）：}
+  \begin{enumerate}[leftmargin=1.8em,label=\arabic*.,itemsep=2pt]
+     \item $A\sim\pi(\cdot\mid S,\bs\theta)$
+     \item 执行动作 $A$，观察到 $S',R$
+     \item $\delta\leftarrow R+\gamma\,\hat v(S',\mathbf w)-\hat v(S,\mathbf w)$\quad（若 $S'$ 为终止状态，则 $\hat v(S',\mathbf w)\doteq 0$）
+     \item $\mathbf w\leftarrow \mathbf w+\alpha^{\mathbf w}\,\delta\,\grad\hat v(S,\mathbf w)$ \hfill（critic：更新 $\mathbf w$）
+     \item $\bs\theta\leftarrow \bs\theta+\alpha^{\bs\theta}\,I\,\delta\,\grad\ln\pi(A\mid S,\bs\theta)$ \hfill（actor：更新 $\bs\theta$）
+     \item $I\leftarrow\gamma I$
+     \item $S\leftarrow S'$
+  \end{enumerate}
+\end{enumerate}
+\end{tcolorbox}
+
+这里面其实有点那个——\textbf{夫唱妇随}的感觉，对吧。这个"唱"当然是 actor，对吧，你（去）表演，对吧，
+这个"丈夫"呢，去求一个策略的 $\bs\theta$，对吧；那"妇随"的话，就是说更多的意思，就是说，是一个\textbf{价值评判}了，
+对不对，所以它这里面去学习的是一个 $\mathbf w$。$\bs\theta$ 和 $\mathbf w$ 同时往前演进，对吧，相互支撑——它们俩相互支撑，对吧，
+协同发展。所以这个算法，从思想上来看的话，是比较比较完美的，对吧：\textbf{两者交替上升}，然后呢，
+它们之间又相互依存。
+
+\medskip
+为什么 REINFORCE with baseline 还\emph{不算} Actor-Critic 呢？因为它那个状态价值函数只是被用作基线，
+而\textbf{没有被用作 critic}——也就是说，它没有用来做自举（用后继状态的估计去更新当前状态的估计）。
+正是因为有了自举，才引入了偏差，以及对状态表示的依赖；但作为回报，自举通常能显著\textbf{降低方差、加速学习}。
+REINFORCE with baseline 是无偏的，会渐近收敛到一个局部最优，但和所有蒙特卡洛方法一样，倾向于学得慢、方差大；
+把它做成在线、增量的 Actor-Critic 之后，这些不便就能消除掉。
+
+\subsection{本章到此为止}
+
+好，呃，我们这节呢就到这里。然后呢，剩余的这个连续（continuing）部分的话，我觉得大家可以自己看一下，我们就不讲了。
+还有一些资格迹（eligibility traces）的一些应用，呃，我们也就不介绍了——因为资格迹我们前面也就跳过了。
+所以呢，至少在这个时候，肯定是不适合去讲这个资格迹的一个改进了。
+
+好，我们这一章呢就到此为止。谢谢大家。
+
+\end{document}

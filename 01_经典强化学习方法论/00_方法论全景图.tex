@@ -1,0 +1,141 @@
+% !TEX program = xelatex
+\documentclass[11pt]{ctexart}
+\usepackage[landscape,a3paper,margin=1.4cm]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{xcolor}
+\usepackage{colortbl}
+\usepackage{tikz}
+\usepackage{forest}
+\usepackage{tcolorbox}
+\usepackage{adjustbox}
+\usetikzlibrary{arrows.meta,positioning,calc,shapes.geometric,fit,backgrounds}
+
+\definecolor{cRoot}{HTML}{1F2937}
+\definecolor{cMB}{HTML}{1D4ED8}   % 有模型 蓝
+\definecolor{cMF}{HTML}{047857}   % 免模型 绿
+\definecolor{cVal}{HTML}{0E7490}  % 价值 青
+\definecolor{cPol}{HTML}{C2410C}  % 策略 橙
+\definecolor{cAC}{HTML}{7C3AED}   % AC 紫
+\definecolor{cLeaf}{HTML}{F3F4F6}
+\definecolor{cGPI}{HTML}{B45309}
+
+\pagestyle{empty}
+\setlength{\parindent}{0pt}
+
+\begin{document}
+
+\begin{center}
+{\Huge\bfseries 强化学习方法论全景图}\\[2pt]
+{\large 求解 MDP：寻找最优策略 $\pi_*$ —— 一切方法都在“评估价值 $\leftrightarrow$ 改进策略”的循环里}
+\end{center}
+\vspace{2mm}
+
+%==================== 主分类树 ====================
+\begin{adjustbox}{max width=\textwidth,max height=0.82\textheight,center}
+\begin{forest}
+for tree={
+  grow'=0, parent anchor=east, child anchor=west,
+  edge={-{Latex[length=4pt]}, gray, line width=0.7pt},
+  font=\small, anchor=west, align=left,
+  rounded corners=2pt, draw, line width=0.7pt, inner sep=3pt,
+  l sep=16pt, s sep=4pt,
+}
+[强化学习\\求解MDP\\找 $\pi_*$, fill=cRoot, text=white, font=\bfseries\small, align=center
+  [\textbf{有模型 Model-based}\\{\scriptsize 动态特性 $p$ 已知 / 可学习}, fill=cMB!12, draw=cMB, text=cMB
+    [动态规划 DP\\{\scriptsize $p$ 已知 · 全宽备份 · 自举}, fill=cMB!8, draw=cMB
+      [策略迭代 PI：评估到收敛 $\to$ 贪心改进, fill=cLeaf]
+      [价值迭代 VI：贝尔曼最优算子，评估只做一步, fill=cLeaf]
+      [异步 / 就地更新 (in-place), fill=cLeaf]
+    ]
+    [学习 + 规划\\{\scriptsize 先学模型 再用模型}, fill=cMB!8, draw=cMB
+      [背景规划：Dyna-Q / Dyna-Q$+$\\{\scriptsize 真实经验 + 模拟经验}, fill=cLeaf]
+      [决策时规划：Rollout、MCTS (UCT), fill=cLeaf]
+    ]
+  ]
+  [\textbf{免模型 Model-free}\\{\scriptsize $p$ 未知 · 靠采样经验}, fill=cMF!12, draw=cMF, text=cMF
+    [\textbf{价值方法 Value-based}\\{\scriptsize 学 $V$/$Q$ $\to$ 贪心导出策略}, fill=cVal!12, draw=cVal, text=cVal
+      [蒙特卡洛 MC\\{\scriptsize 整回合采样 · 无自举}, fill=cVal!7, draw=cVal
+        [同轨：试探性出发 ES / $\varepsilon$-soft, fill=cLeaf]
+        [离轨：重要性采样 (IS), fill=cLeaf]
+      ]
+      [时序差分 TD\\{\scriptsize 采样 + 自举 · 单步/多步}, fill=cVal!7, draw=cVal
+        [同轨：SARSA · 期望SARSA · $n$步 · TD($\lambda$), fill=cLeaf]
+        [离轨：Q-Learning, fill=cLeaf]
+        [函数逼近 / 深度RL：DQN, fill=cLeaf]
+      ]
+    ]
+    [\textbf{策略方法 Policy-based}\\{\scriptsize 直接参数化 $\pi_\theta$ · 梯度上升 $J(\theta)$}, fill=cPol!12, draw=cPol, text=cPol
+      [策略梯度定理\\{\scriptsize $\nabla J\propto\sum_s\mu(s)\sum_a q_\pi\nabla\pi$}, fill=cPol!7, draw=cPol
+        [REINFORCE (MC策略梯度), fill=cLeaf]
+        [REINFORCE + 基线 (baseline), fill=cLeaf]
+      ]
+    ]
+    [\textbf{Actor-Critic}\\{\scriptsize 策略+价值 结合}, fill=cAC!12, draw=cAC, text=cAC
+      [Actor $\pi_\theta$ 出动作 · Critic 估价值, fill=cAC!7, draw=cAC
+        [用 TD 误差 $\delta_t$ 当优势，一步更新, fill=cLeaf]
+      ]
+    ]
+  ]
+]
+\end{forest}
+\end{adjustbox}
+
+\vfill
+{\footnotesize 颜色：\textcolor{cMB}{\rule{8pt}{8pt} 有模型}\quad
+\textcolor{cMF}{\rule{8pt}{8pt} 免模型}\quad
+\textcolor{cVal}{\rule{8pt}{8pt} 价值方法}\quad
+\textcolor{cPol}{\rule{8pt}{8pt} 策略方法}\quad
+\textcolor{cAC}{\rule{8pt}{8pt} Actor-Critic}}
+
+\newpage
+%==================== 第2页：GPI + 谱系 + 维度 ====================
+\begin{center}{\LARGE\bfseries 三张图看懂方法之间的关系}\end{center}
+\vspace{2mm}
+
+\begin{minipage}[t]{0.40\textwidth}
+\centering
+{\large\bfseries ① GPI 广义策略迭代（统一框架）}\\[6pt]
+\begin{tikzpicture}[font=\small,>=Latex]
+  \node[draw,rounded corners,fill=cVal!12,draw=cVal,minimum width=3.2cm,minimum height=1cm,align=center] (eval) at (0,0) {\textbf{策略评估} (prediction)\\求 $V_\pi$ / $Q_\pi$};
+  \node[draw,rounded corners,fill=cPol!12,draw=cPol,minimum width=3.2cm,minimum height=1cm,align=center] (impr) at (0,-3) {\textbf{策略改进} (control)\\贪心 $\pi'=\text{greedy}(V)$};
+  \draw[->,line width=1pt] (eval.east) to[bend left=55] node[right,align=left]{$V\!\to\!\pi$} (impr.east);
+  \draw[->,line width=1pt] (impr.west) to[bend left=55] node[left,align=left]{$\pi\!\to\!V$} (eval.west);
+  \node[align=center,text=cGPI] at (0,-1.5) {\footnotesize 相互\\\footnotesize 拉扯\\\footnotesize 收敛};
+  \node[align=center] at (0,-4.4) {\footnotesize 收敛于不动点 $\Rightarrow (\pi_*,V_*)$};
+\end{tikzpicture}\\[5pt]
+{\scriptsize 策略迭代 = 评估\emph{到收敛}再改进；价值迭代 = 评估\emph{只一步}就改进；MC/TD = 用采样做评估。\textbf{几乎所有算法都是 GPI 的特例}。}
+\end{minipage}
+\hfill
+\begin{minipage}[t]{0.56\textwidth}
+\centering
+{\large\bfseries ② 备份的两个维度：DP / MC / TD / 穷举}\\[6pt]
+\begin{tikzpicture}[font=\scriptsize,>=Latex]
+  \draw[->,line width=1pt] (0,0) -- (8.6,0) node[right,align=center]{宽度\\(采样$\to$全宽)};
+  \draw[->,line width=1pt] (0,0) -- (0,-5.6) node[below,align=center]{深度\\(自举$\to$整回合)};
+  \node[draw,rounded corners,fill=cVal!15,draw=cVal,align=center] at (1.7,-0.8) {\textbf{TD}\\采样·浅(自举)};
+  \node[draw,rounded corners,fill=cMB!15,draw=cMB,align=center] at (6.6,-0.8) {\textbf{DP}\\全宽·浅(自举)};
+  \node[draw,rounded corners,fill=cVal!15,draw=cVal,align=center] at (1.7,-4.8) {\textbf{MC}\\采样·深(整回合)};
+  \node[draw,rounded corners,fill=cRoot!12,draw=cRoot,align=center] at (6.6,-4.8) {\textbf{穷举搜索}\\全宽·深};
+  \node[align=center,text=gray] at (4.2,-2.8) {\footnotesize TD($\lambda$)/$n$步\\\footnotesize 在浅深之间插值};
+\end{tikzpicture}\\[4pt]
+{\scriptsize 横轴：一次更新用\textbf{采样}的一条还是\textbf{全宽}遍历所有后继；纵轴：只看\textbf{一步}(自举)还是走到\textbf{回合末}(完整回报)。四角恰是 DP/MC/TD/穷举。}
+\end{minipage}
+
+\vspace{6mm}
+\begin{center}{\large\bfseries ③ 贯穿全局的四大区分维度}\end{center}
+\begin{center}
+\renewcommand{\arraystretch}{1.35}
+\begin{tabular}{|p{3.3cm}|p{9.5cm}|p{12cm}|}
+\hline
+\rowcolor{cRoot!10}\textbf{维度} & \textbf{两端} & \textbf{典型方法落点} \\\hline
+是否需要模型 & 有模型 (model-based) ↔ 免模型 (model-free) & DP/Dyna/MCTS \emph{需} $p$；MC/TD/策略梯度 \emph{不需} $p$ \\\hline
+学什么 & 价值方法 ↔ 策略方法 ↔ Actor-Critic & 价值：Q-Learning/SARSA/DQN；策略：REINFORCE；结合：A2C/A3C \\\hline
+是否自举 & 自举 (bootstrap) ↔ 完整回报 & DP/TD 自举；MC 不自举（用真实 $G_t$）；$n$步/TD($\lambda$) 居中 \\\hline
+行为=目标? & 同轨 (on-policy) ↔ 离轨 (off-policy) & 同轨：SARSA/期望SARSA/REINFORCE；离轨：Q-Learning/MC重要性采样/DQN \\\hline
+\end{tabular}
+\end{center}
+
+\vfill
+{\footnotesize\textbf{一句话主线：} 强化学习要在 MDP 上找 $\pi_*$ $\Rightarrow$ 引入价值函数衡量优劣 $\Rightarrow$ 用 GPI（评估$\leftrightarrow$改进）求解。$p$ 已知用 \textbf{DP}；$p$ 未知靠采样，整回合是 \textbf{MC}、一步自举是 \textbf{TD}（SARSA/Q-Learning）；不想经由价值就\textbf{直接对策略求梯度}（策略梯度/REINFORCE），再把价值当 Critic 即 \textbf{Actor-Critic}；能学到模型则可\textbf{规划}（Dyna/MCTS）。}
+
+\end{document}

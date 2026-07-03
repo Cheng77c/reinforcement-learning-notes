@@ -1,0 +1,1159 @@
+% !TEX program = xelatex
+\documentclass[11pt]{ctexart}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{geometry}
+\geometry{a4paper,margin=2.4cm}
+\usepackage{enumitem}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,shapes.geometric,shapes.symbols,calc}
+\usepackage[most]{tcolorbox}
+\usepackage{listings}
+\usepackage{hyperref}
+\hypersetup{colorlinks=true,linkcolor=blue!55!black,linktoc=all}
+\lstset{basicstyle=\ttfamily\small,breaklines=true,columns=fullflexible,
+  keywordstyle=\color{blue!70!black},commentstyle=\color{green!45!black},
+  showstringspaces=false,frame=single,framesep=4pt,rulecolor=\color{gray!40}}
+
+\newcommand{\E}{\mathbb{E}}
+\renewcommand{\S}{\mathcal{S}}
+\newcommand{\A}{\mathcal{A}}
+\newcommand{\R}{\mathcal{R}}
+\newcommand{\bth}{\boldsymbol{\theta}}
+\newcommand{\tol}{\boldsymbol{\theta}_{\mathrm{old}}}
+\newcommand{\tnew}{\boldsymbol{\theta}_{\mathrm{new}}}
+\newcommand{\adv}{\hat{A}}
+
+\title{\textbf{PPO 讲义}\\[4pt]\large 从策略梯度到近端策略优化的完整推导与实现}
+\author{风格重构自王树森《深度强化学习基础》系列 \\ \small 内容基于原 PPO / GAE / SB3 系列讲义整理}
+\date{}
+
+\begin{document}
+\maketitle
+
+\begin{quote}
+\small\itshape 本讲义并非王树森本人视频的转录，而是在保留原《PPO 讲义》全部技术内容（公式、图示、代码、算例）的
+前提下，模仿其《深度强化学习基础》系列一贯的讲课风格与符号习惯（$\bth$、$\pi(a\mid s;\bth)$、
+$\dfrac{\partial(\cdot)}{\partial\bth}$ 等）重新组织叙述而成——设想"如果让王树森来讲 PPO，他会怎么讲"。
+第一节先把策略梯度定理和 REINFORCE 算法完整地复习一遍，作为 PPO 的理论基础；
+第二节承接他本人的 TRPO 一讲，推导出 PPO 的裁剪代理目标函数并逐段分析其梯度；
+第三节补上优势函数的估计——广义优势估计 GAE；
+第四节从代码角度，对照 Stable-Baselines3 把 PPO 完整实现一遍，同时补上价值损失项与熵正则项。
+\end{quote}
+
+\tableofcontents
+\newpage
+
+
+\clearpage
+
+\section{策略梯度回顾：从值函数方法的局限到 REINFORCE}
+
+大家好，我是王树森。这节课我们开始一个新的专题——PPO，也就是近端策略优化（Proximal Policy Optimization）。在正式推导 PPO 之前，我想先用一节课的时间，把策略梯度这条线索完整地过一遍：为什么我们需要 policy-based 的方法、策略梯度定理是怎么推出来的、以及它最朴素的一个算法——REINFORCE。这些内容如果你在《策略学习》《策略梯度与 Baseline》两讲里已经学过，可以把这节课当一次复习；如果你是直接从这里开始看的，这节课会把你需要的背景全部补齐。
+
+这节课我们分几块内容来讲。第一，我们先看 value-based 方法——也就是 Q-learning、DQN 这一类方法——会在什么情况下失效，我会用一个具体的例子把这个问题暴露出来。第二，我们分析一下这个问题的本质到底出在哪里。第三，我们介绍 policy-based 方法的基本思路：不再学习值函数，而是直接对策略做参数化。第四，我们讲清楚为什么要用梯度\textbf{上升}而不是梯度下降来优化这个策略。第五，也是这节课的重头戏，我们要把策略梯度定理完整地推导一遍，每一步都讲清楚为什么可以这样做。第六，我们讲如何用采样去近似推导中出现的期望。最后，我们把这一整套理论落地成一个具体的算法——REINFORCE。
+
+\subsection{Value-based 方法的局限：混淆感知态问题}
+
+我们先回顾一下 value-based 方法是怎么工作的。像 Q-learning、DQN 这一类方法，它们的核心是去学一个 $Q$ 函数：我们最小化一个损失函数，让神经网络逼近真正的 $Q$ 值。注意，在这一类方法里，策略是\textbf{隐式}的——我们从来没有直接学过一个策略，策略只是 $Q$ 值的一个副产品。在训练过程中，我们通常用 $\epsilon\text{-greedy}$：以 $\epsilon$ 的概率随机探索，以 $1-\epsilon$ 的概率选择 $Q$ 值最大的动作。但你仔细想一下就会发现，这本质上还是一个确定性、或者说\textbf{准确定性}的策略——一旦 $Q$ 值确定了，动作的选择也就基本确定了。
+
+那么这一类方法会遇到什么问题呢？我们来看一个具体的例子。设想一个扫地机器人在一个格子世界里工作，它的任务是吃到中间的一块灰尘，同时要避开左右两侧格子里的小仓鼠。
+
+\begin{center}
+\begin{tikzpicture}[scale=0.95,
+  hcell/.style={draw,minimum width=1.5cm,minimum height=1.1cm,fill=orange!18},
+  wcell/.style={draw,minimum width=1.5cm,minimum height=1.1cm,fill=black},
+  dcell/.style={draw,minimum width=1.5cm,minimum height=1.1cm,fill=gray!12},
+  rcell/.style={draw,minimum width=1.5cm,minimum height=1.1cm,fill=red!28},
+  ncell/.style={draw,minimum width=1.5cm,minimum height=1.1cm,fill=white}]
+% top row
+\node[hcell] at (0,1.1) {\small 仓鼠};
+\node[wcell] at (1.5,1.1) {};
+\node[dcell] at (3,1.1) {\small 灰尘};
+\node[wcell] at (4.5,1.1) {};
+\node[hcell] at (6,1.1) {\small 仓鼠};
+% bottom row
+\node[ncell] at (0,0) {};
+\node[rcell] at (1.5,0) {$S_1$};
+\node[dcell] at (3,0) {\small 机器人};
+\node[rcell] at (4.5,0) {$S_2$};
+\node[ncell] at (6,0) {};
+\node at (3,-1.0) {\small Aliased States（混淆感知态）};
+\end{tikzpicture}
+\end{center}
+
+我们来看图中标红的两个格子 $S_1$ 和 $S_2$。机器人如果站在 $S_1$，它能感知到的信息是「上面有墙、下面有墙」；如果它站在 $S_2$，它感知到的同样是「上面有墙、下面有墙」。也就是说，从机器人\textbf{感知}的角度看，这两个格子是完全一样的。
+
+但是，这两个格子所需要的最优动作却是相反的：在 $S_1$，机器人需要向右走才能吃到中间的灰尘；在 $S_2$，机器人需要向左走。这里就出现了一个矛盾——两个感知相同的状态，要求截然相反的动作。
+
+如果我们用 value-based 的方法去学，会发生什么呢？机器人每次走到红色格子，都只能依据「上下有墙」这一个感知信号去查 $Q$ 值，而 $S_1$ 和 $S_2$ 在这个信号下是同一个状态。于是它这次在 $S_1$ 学到「应该向右」，把这个经验更新到这个混淆态的 $Q$ 值里；下次它在 $S_2$ 又发现「向右」是错的、「应该向左」，于是又把相反的经验更新进同一套 $Q$ 值。这两份相互矛盾的经验会不断地互相覆盖，策略就会在这个混淆态上反复摇摆，永远学不稳定。
+
+这里我要强调一下问题出在哪里。智能体真正能拿来做决策的，只是它\textbf{感知到}的状态 $s$，而不是环境实际所处的真实状态。$S_1$ 和 $S_2$ 在真实世界里是两个不同的位置，但它们向智能体呈现出来的感知信号是同一个——都是「上下有墙」。$Q$ 值方法把感知态当作状态来学，这两个真实位置就被迫共享同一套 $Q$ 值，而它们真正需要的动作又恰好相反，这就是问题的根源。
+
+\subsection{问题的本质}
+
+我们再把这件事说得更精确一点。$Q(s,a)$ 里的这个 $s$，输入的是智能体的\textbf{感知态}，而不是环境的真实状态。$S_1$ 和 $S_2$ 共享同一个感知态——都是「上下有墙」——所以它们的经验会被混合到同一套 $Q$ 值里去。
+
+\begin{tcolorbox}[colback=gray!8,colframe=gray!55,arc=2pt,boxrule=0.6pt,title=\textbf{Perceptual Aliasing（混淆感知态）}]
+\begin{itemize}[leftmargin=1.4em,itemsep=2pt]
+  \item 智能体无法为 $S_1$、$S_2$ 分别学习「向左」「向右」这两个动作各自的价值，它们被混淆成了同一个感知态 $S_{\text{alias}}$。
+  \item $S_1$、$S_2$ 各自产生的经验，会混合更新到同一个 $S_{\text{alias}}$ 的 $Q$ 值上。
+  \item 值函数方法的策略是从 $Q$ 值推导出来的副产品，本质上是一种准确定性的策略，因此\textbf{无法}在 $S_{\text{alias}}$ 下稳定地输出一个真正的随机动作。
+\end{itemize}
+\end{tcolorbox}
+
+那这个混淆态下，真正最优的策略应该是什么样呢？你可以想一下：既然机器人分不清自己站在 $S_1$ 还是 $S_2$，那么最稳妥的做法，就是以一半的概率向左、一半的概率向右——这样不管它实际站在哪一边，都有 $50\%$ 的概率能吃到灰尘，不会被卡死在一个方向上反复碰壁。
+
+但问题是，这样一个「一半一半」的随机策略，$Q$ 值方法\textbf{学不出来}。$\epsilon\text{-greedy}$ 里的随机性来自参数 $\epsilon$，它和状态本身的需求没有关系；一旦训练收敛、$Q$ 值稳定下来，机器人在这个混淆态上采取的动作就会固定成一个方向，而不是我们想要的 $50\%$ 对 $50\%$。
+
+所以我们可以把这个问题的本质归结为两句话：第一，$Q$ 值与感知态是强绑定的，这就导致我们\textbf{学不到随机策略}；第二，它\textbf{无法区分感知相同但需求不同的状态}——$S_1$ 和 $S_2$ 感知相同、需求相反，这种非对称性正是准确定性策略处理不了的情形。
+
+\subsection{Policy-based 方法的思路}
+
+既然问题出在「策略是从 $Q$ 值里间接推出来的」，那么一个很自然的想法就是：我们不再去学值函数，而是\textbf{直接}对策略本身建模。我们把策略写成一个带参数的函数 $\pi(a\mid s;\bth)$——注意这里的记号，参数 $\bth$ 写在分号后面，表示「在给定参数 $\bth$ 的条件下，状态 $s$ 到动作 $a$ 的这个映射」，而不是把 $\bth$ 写成下标。这个 $\pi(a\mid s;\bth)$ 的输出，是在状态 $s$ 下选择每一个动作 $a$ 的\textbf{概率}——它本身就是一个概率分布，而不是像 $Q$ 值那样只能间接推出一个准确定性的动作选择。
+
+回到刚才的例子：如果我们能学到这样一个策略——在红色的混淆态下，$\pi(\text{向左}\mid s;\bth)=0.5$，$\pi(\text{向右}\mid s;\bth)=0.5$——那么不管机器人实际站在 $S_1$ 还是 $S_2$，它都有 $50\%$ 的概率选对方向、吃到灰尘，不会被卡住。这正是 $Q$ 值方法给不出来、而 policy-based 方法可以自然给出来的解。
+
+\begin{center}
+\begin{tikzpicture}[scale=0.95,
+  hcell/.style={draw,minimum width=1.5cm,minimum height=1.1cm,fill=orange!18},
+  wcell/.style={draw,minimum width=1.5cm,minimum height=1.1cm,fill=black},
+  dcell/.style={draw,minimum width=1.5cm,minimum height=1.1cm,fill=gray!12},
+  rcell/.style={draw,minimum width=1.5cm,minimum height=1.1cm,fill=red!28},
+  ncell/.style={draw,minimum width=1.5cm,minimum height=1.1cm,fill=white}]
+\node[hcell] at (0,1.1) {\small 仓鼠};
+\node[wcell] at (1.5,1.1) {};
+\node[dcell] at (3,1.1) {\small 灰尘};
+\node[wcell] at (4.5,1.1) {};
+\node[hcell] at (6,1.1) {\small 仓鼠};
+\node[ncell] at (0,0) {$\rightarrow$};
+\node[rcell] at (1.5,0) {$\leftrightarrow$};
+\node[dcell] at (3,0) {$\uparrow$};
+\node[rcell] at (4.5,0) {$\leftrightarrow$};
+\node[ncell] at (6,0) {$\leftarrow$};
+\end{tikzpicture}\\[4pt]
+{\small $\pi(\text{Go LEFT}\mid \text{wall UP and DOWN})=0.5,\quad \pi(\text{Go RIGHT}\mid \text{wall UP and DOWN})=0.5$}
+\end{center}
+
+那我们如何衡量一个策略 $\pi(a\mid s;\bth)$ 的好坏呢？我们需要定义一个\textbf{目标函数} $J(\bth)$，它表示在策略 $\pi(\cdot\mid\cdot;\bth)$ 下，智能体能获得的\textbf{期望累计奖励}。$J(\bth)$ 只依赖于参数 $\bth$——因为策略由 $\bth$ 决定，而智能体获得多少累计奖励，又完全由它执行的策略决定。这样一来，「找到一个好策略」这件事，就被我们转化成了一个纯粹的数学问题：\textbf{寻找能使 $J(\bth)$ 最大化的参数 $\bth$}。
+
+\subsection{梯度上升}
+
+我们考虑这样一个最大化问题：
+\[
+\bth^{\star}=\operatorname*{arg\,max}_{\bth}\; J(\bth).
+\]
+这里 $J(\bth)$ 就是我们上面定义的目标函数——期望累计奖励，$\bth$ 是我们要优化的策略网络参数，最优解记作 $\bth^{\star}$。我们希望用一个数值算法，从某个初始的 $\bth$ 出发，逐步逼近 $\bth^{\star}$。
+
+解决最大化问题最朴素的数值算法，就是\textbf{梯度上升}。它和我们在深度学习里最熟悉的梯度下降，其实是同一个思想的两面：梯度下降是不断沿着梯度的\textbf{反方向}走，去让一个损失函数变小、逼近它的极小值；梯度上升则是不断沿着梯度本身的方向走，去让一个目标函数变大、逼近它的极大值。既然我们这里要最大化 $J(\bth)$，用的自然就是梯度上升，而不是梯度下降。
+
+\begin{center}
+\begin{tikzpicture}[scale=1.0]
+% gradient descent: a wiggly curve, arrows going down into a minimum
+\begin{scope}
+  \draw[->] (-0.3,0) -- (3.2,0) node[right]{\small $x$};
+  \draw[->] (0,-0.3) -- (0,2.4) node[above]{\small $f(x)$};
+  \draw[thick,blue!70!black] plot[smooth,domain=0.2:3,samples=60]
+    ({\x},{1.4 + 0.6*sin(deg(3*\x)) + 0.18*(\x-1.6)*(\x-1.6) - 0.4*\x + 0.5});
+  \node at (1.5,-0.9) {\small 梯度下降（找最小值）};
+\end{scope}
+% gradient ascent: concave parabola, arrows going up to a maximum
+\begin{scope}[xshift=5cm]
+  \draw[->] (-0.3,0) -- (3.4,0) node[right]{\small $x$};
+  \draw[->] (0,-0.3) -- (0,2.4) node[above]{\small $f(x)$};
+  \draw[thick,blue!70!black] plot[smooth,domain=0.2:3.2,samples=60]
+    ({\x},{2.0 - 0.7*(\x-1.7)*(\x-1.7)});
+  \filldraw (2.7,{2.0-0.7*(1.0)*(1.0)}) rectangle ++(0.12,0.12);
+  \node at (2.95,0.9) {\small $x_1$};
+  \draw[->,thick] (2.7,0.5) -- (1.7,0.5) -- (1.7,1.9);
+  \filldraw (1.64,1.9) rectangle ++(0.12,0.12);
+  \node at (2.0,2.05) {\small $x_2$};
+  \node at (1.7,-0.9) {\small 梯度上升（找最大值）};
+\end{scope}
+\end{tikzpicture}
+\end{center}
+
+我们把用梯度上升去最大化 $J(\bth)$ 这一整套方法，叫做\textbf{策略梯度}（Policy Gradient）。算法重复这样一步：先算出 $J(\bth)$ 关于 $\bth$ 的梯度，再让 $\bth$ 沿这个梯度的方向挪动一小步。那么接下来最核心的问题就是：$J(\bth)$ 这个梯度，到底该怎么算？这正是我们接下来要花大力气推导的\textbf{策略梯度定理}。
+
+\subsection{策略梯度定理的推导}
+
+我们先把目标函数 $J(\bth)$ 显式地写出来。前面说过，$J(\bth)$ 是策略 $\pi(\cdot\mid\cdot;\bth)$ 下的期望累计奖励，我们可以把这个期望按定义展开成对所有轨迹 $\tau$ 求和：
+\[
+J(\bth)=\sum_\tau P(\tau;\bth)\,R(\tau).
+\]
+这里每一个 $\tau$ 代表一条完整的\textbf{轨迹}（trajectory）；$R(\tau)$ 是这条轨迹的累计回报；$P(\tau;\bth)$ 是在参数为 $\bth$ 的策略下，智能体恰好走出这条轨迹 $\tau$ 的概率。把每条轨迹的概率乘以它的回报，再对所有轨迹求和，得到的就是期望累计奖励——这正是 $J(\bth)$ 的定义。这个式子依赖 $\bth$ 的原因很直接：$\bth$ 决定了策略 $\pi(\cdot\mid\cdot;\bth)$，而策略又决定了走每一条轨迹 $\tau$ 的概率 $P(\tau;\bth)$。
+
+要用梯度上升去最大化 $J(\bth)$，我们第一步要做的，就是对它求关于 $\bth$ 的偏导数。我们对上式两边同时求偏导：
+\[
+\frac{\partial J(\bth)}{\partial\bth}=\frac{\partial}{\partial\bth}\sum_\tau P(\tau;\bth)\,R(\tau).
+\]
+我们注意到，$R(\tau)$ 是轨迹的累计回报，它本身不依赖于 $\bth$——一旦轨迹 $\tau$ 确定了，它的回报就是一个固定的数，与我们后来怎么求导没有关系。所以求和号和偏导数可以交换顺序，偏导数只需要作用在 $P(\tau;\bth)$ 这一项上：
+\[
+\frac{\partial J(\bth)}{\partial\bth}=\sum_\tau \frac{\partial P(\tau;\bth)}{\partial\bth}\,R(\tau).
+\]
+
+这个式子还不太好处理，因为 $\dfrac{\partial P(\tau;\bth)}{\partial\bth}$ 本身不是一个我们能直接采样估计的量——它不是某个期望的形式。这里我们要用一个小技巧：\textbf{乘一个、再除一个同样的量}，结果显然不变。我们对这一项同时乘以 $P(\tau;\bth)$、再除以 $P(\tau;\bth)$：
+\[
+\frac{\partial P(\tau;\bth)}{\partial\bth}
+=\frac{\partial P(\tau;\bth)}{\partial\bth}\cdot\frac{1}{P(\tau;\bth)}\cdot P(\tau;\bth).
+\]
+代回去，我们就得到
+\begin{align}
+\frac{\partial J(\bth)}{\partial\bth}
+&=\sum_\tau \frac{\partial P(\tau;\bth)}{\partial\bth}\,R(\tau)\notag\\
+&=\sum_\tau \frac{\partial P(\tau;\bth)}{\partial\bth}\cdot\frac{1}{P(\tau;\bth)}\cdot P(\tau;\bth)\,R(\tau).
+\end{align}
+
+你可能会问，为什么要多此一举地乘一个再除一个？我们马上就会看到，这样构造出来的 $\dfrac{\partial P(\tau;\bth)}{\partial\bth}\cdot\dfrac{1}{P(\tau;\bth)}$ 这一项，恰好是一个复合函数求导的结果——它等于 $\ln P(\tau;\bth)$ 关于 $\bth$ 的偏导数。
+
+我们回忆一下复合函数求导的\textbf{链式法则}。对 $\ln f(x)$ 关于 $x$ 求导，我们先对外层的 $\ln(\cdot)$ 求导，得到 $\dfrac{1}{f(x)}$，再乘以内层 $f(x)$ 对 $x$ 的导数，也就是
+\[
+\frac{\partial \ln f(x)}{\partial x}=\frac{1}{f(x)}\cdot\frac{\partial f(x)}{\partial x}.
+\]
+把 $f(x)$ 换成 $P(\tau;\bth)$、把 $x$ 换成 $\bth$，形式是完全一样的，所以
+\[
+\frac{\partial P(\tau;\bth)}{\partial\bth}\cdot\frac{1}{P(\tau;\bth)}=\frac{\partial \ln P(\tau;\bth)}{\partial\bth}.
+\]
+把这个结果代回去，我们就把 $J(\bth)$ 的梯度化简成了
+\[
+\frac{\partial J(\bth)}{\partial\bth}=\sum_\tau P(\tau;\bth)\,\frac{\partial \ln P(\tau;\bth)}{\partial\bth}\,R(\tau).
+\]
+
+现在我们来看这个式子的形状，你会发现它其实\textbf{正好符合期望的定义}。我们回忆一下期望的定义：对于一个随机变量的所有可能取值 $\tau$，如果 $X(\tau)$ 是它在 $\tau$ 处的取值、$P(\tau)$ 是取到 $\tau$ 的概率，那么期望就是把每个取值乘以它的概率、再对所有可能的 $\tau$ 求和：
+\[
+\E[X]=\sum_{\text{所有可能结果}\,\tau} P(\tau)\,X(\tau).
+\]
+再看我们上面得到的式子：$P(\tau;\bth)$ 正是走轨迹 $\tau$ 的概率，而 $\dfrac{\partial \ln P(\tau;\bth)}{\partial\bth}\,R(\tau)$ 正是每条轨迹 $\tau$ 所对应的一个取值。两者的结构完全对应，所以我们可以把这个求和写成一个期望：
+\begin{align}
+\frac{\partial J(\bth)}{\partial\bth}
+&=\sum_\tau P(\tau;\bth)\,\frac{\partial \ln P(\tau;\bth)}{\partial\bth}\,R(\tau)\notag\\
+&=\E_{\tau\sim P(\tau;\bth)}\!\left[\frac{\partial \ln P(\tau;\bth)}{\partial\bth}\,R(\tau)\right].
+\end{align}
+
+\subsection{用采样近似期望}
+
+把梯度写成期望的形式之后，我们就可以用采样去近似它了。这里用到的数学工具是\textbf{大数定律}——不管是弱大数定律还是强大数定律，它们说的都是同一件事：从独立同分布的样本里采样，样本均值会收敛到真实的期望，区别只在于这种收敛是依概率收敛还是几乎必然收敛。
+
+具体来说，我们让智能体按照当前策略 $\pi(\cdot\mid\cdot;\bth)$ 独立地采样出 $m$ 条轨迹 $\tau^{(1)},\dots,\tau^{(m)}$，然后用这 $m$ 条轨迹上取值的平均，去近似上面那个期望：
+\[
+\frac{\partial J(\bth)}{\partial\bth}\approx \frac{1}{m}\sum_{i=1}^{m}\frac{\partial \ln P(\tau^{(i)};\bth)}{\partial\bth}\,R(\tau^{(i)}).
+\]
+这里的 $\tau^{(i)}$ 表示我们第 $i$ 次采样得到的一条完整轨迹。这个近似是一个\textbf{无偏估计}：只要 $m$ 足够大，右边这个样本均值就会以很高的精度逼近左边真实的梯度。
+
+\subsection{化简轨迹概率的对数梯度}
+
+式子里还剩下一项没有处理干净，就是 $\dfrac{\partial \ln P(\tau^{(i)};\bth)}{\partial\bth}$。我们发现它其实还可以进一步化简，而且化简之后会非常漂亮。我们先来看看 $P(\tau;\bth)$ 到底是什么。
+
+一条轨迹 $\tau$ 是一条 state-action-reward 的链：智能体要先出现在状态 $s_0$，在 $s_0$ 选择动作 $a_0$、转移到 $s_1$，再在 $s_1$ 选择动作 $a_1$、转移到 $s_2$，如此环环相扣地走下去，直到走完整条轨迹。所以走出这整条轨迹的概率，是每一步转移概率的\textbf{连乘积}——这其实就是小学数学里学过的概率乘法原理：
+\[
+P(\tau;\bth)=\mu(s_0)\prod_{t=0}^{H}P\big(s_{t+1}\mid s_t,a_t\big)\,\pi\big(a_t\mid s_t;\bth\big).
+\]
+这里 $\mu(s_0)$ 是选择 $s_0$ 作为初始状态的概率，它由环境的初始分布决定，与我们的策略无关；$P(s_{t+1}\mid s_t,a_t)$ 是在状态 $s_t$ 采取动作 $a_t$ 后转移到 $s_{t+1}$ 的概率，这一项由\textbf{环境的动态特性}（environment dynamics）决定，同样与 $\bth$ 无关；只有 $\pi(a_t\mid s_t;\bth)$——在 $s_t$ 选择 $a_t$ 的概率——是依赖于我们的参数 $\bth$ 的。对第 $i$ 次采样的轨迹 $\tau^{(i)}$，也是同样的链式连乘。
+
+现在我们对这个式子两边先取 $\ln$、再对 $\bth$ 求偏导。我们知道\textbf{连乘积的对数等于各项对数之和}，所以取对数以后，这个连乘就变成了一个 $\ln\mu(s_0)$，加上 $H$ 项 $\ln P(s_{t+1}\mid s_t,a_t)$ 的和，再加上 $H$ 项 $\ln\pi(a_t\mid s_t;\bth)$ 的和：
+\begin{align}
+\frac{\partial \ln P(\tau^{(i)};\bth)}{\partial\bth}
+&=\frac{\partial}{\partial\bth}\ln\!\left[\mu(s_0)\prod_{t=0}^{H}P\big(s^{(i)}_{t+1}\mid s^{(i)}_t,a^{(i)}_t\big)\,\pi\big(a^{(i)}_t\mid s^{(i)}_t;\bth\big)\right]\notag\\
+&=\frac{\partial}{\partial\bth}\!\left[\ln\mu(s_0)+\sum_{t=0}^{H}\ln P\big(s^{(i)}_{t+1}\mid s^{(i)}_t,a^{(i)}_t\big)+\sum_{t=0}^{H}\ln \pi\big(a^{(i)}_t\mid s^{(i)}_t;\bth\big)\right].
+\end{align}
+
+接下来我们用\textbf{和的偏导数等于偏导数的和}这一条性质，把这三项分别求导：
+\[
+\frac{\partial \ln\mu(s_0)}{\partial\bth}+\frac{\partial}{\partial\bth}\sum_{t=0}^{H}\ln P\big(s^{(i)}_{t+1}\mid s^{(i)}_t,a^{(i)}_t\big)+\frac{\partial}{\partial\bth}\sum_{t=0}^{H}\ln \pi\big(a^{(i)}_t\mid s^{(i)}_t;\bth\big).
+\]
+我们来看这三项：第一项 $\ln\mu(s_0)$ 里根本不含 $\bth$，所以它对 $\bth$ 的偏导数是零；第二项是环境动态特性，同样不含 $\bth$，对 $\bth$ 的偏导数也是零；只有第三项——策略的对数——真正含有 $\bth$，只有它的偏导数不为零。于是，前两项直接消失，我们只剩下第三项：
+\[
+\frac{\partial \ln P(\tau^{(i)};\bth)}{\partial\bth}=\frac{\partial}{\partial\bth}\sum_{t=0}^{H}\ln \pi\big(a^{(i)}_t\mid s^{(i)}_t;\bth\big).
+\]
+你看，这一步非常关键：无论环境的初始分布和状态转移长什么样子，只要它们不依赖 $\bth$，在求梯度的时候就会被自动消去，最后只剩下和策略本身有关的这一项。这正是策略梯度方法能够摆脱「需要知道环境模型」这个限制的原因——我们完全不需要知道 $\mu(s_0)$ 和 $P(s_{t+1}\mid s_t,a_t)$ 具体是什么。
+
+\subsection{策略梯度定理}
+
+把这个化简结果代回到我们前面用采样近似得到的式子里，就得到
+\[
+\frac{\partial J(\bth)}{\partial\bth}=\mathbf g=\frac{1}{m}\sum_{i=1}^{m}\sum_{t=0}^{H}\frac{\partial \ln \pi\big(a^{(i)}_t\mid s^{(i)}_t;\bth\big)}{\partial\bth}\,R(\tau^{(i)}).
+\]
+这里的 $\mathbf g$，就是我们对 $J(\bth)$ 梯度的一个\textbf{无偏估计}。把它写回期望的紧凑形式，我们就得到了这节课最核心的结论——\textbf{策略梯度定理}：
+
+\begin{tcolorbox}[colback=gray!8,colframe=gray!55,arc=2pt,boxrule=0.6pt,title=\textbf{策略梯度定理（Policy Gradient Theorem）}]
+\[
+\frac{\partial J(\bth)}{\partial \bth}=\E_{\pi}\Big[\frac{\partial \ln \pi(a_t\mid s_t;\bth)}{\partial \bth}\,R(\tau)\Big].
+\]
+\end{tcolorbox}
+
+这个定理告诉我们：只要我们知道怎么对策略网络 $\pi(a\mid s;\bth)$ 求梯度、又能采样出轨迹并算出它的回报 $R(\tau)$，我们就能得到目标函数 $J(\bth)$ 梯度的一个无偏估计，而完全不需要知道环境内部的转移概率长什么样。接下来的 REINFORCE 算法，就是把这条定理直接落地成一个可执行的算法。
+
+\subsection{REINFORCE 算法（蒙特卡洛策略梯度）}
+
+有了策略梯度定理，我们就可以写出最朴素的一个策略梯度算法——REINFORCE，它也被称为\textbf{蒙特卡洛策略梯度}（Monte-Carlo Policy Gradient），因为它是通过完整地采样一条轨迹、用蒙特卡洛的方式去估计梯度的。
+
+\begin{tcolorbox}[colback=gray!4,colframe=black!55,title=\textbf{REINFORCE 算法步骤（重复直到收敛）}]
+\begin{enumerate}[leftmargin=1.6em,itemsep=3pt]
+  \item 用当前的策略 $\pi(\cdot\mid\cdot;\bth)$ 走一条完整的轨迹 $\tau$，直到终止。
+  \item 倒推计算这条轨迹上每一步的累计回报 $R(\tau)$。
+  \item 对轨迹上每一步计算 $\dfrac{\partial \ln\pi(a_t\mid s_t;\bth)}{\partial\bth}$，再乘以 $R(\tau)$，按照策略梯度定理把它们加总，得到这条轨迹上的梯度估计 $\mathbf g$。
+  \item 沿梯度上升的方向更新参数：
+        \[
+        \bth\leftarrow\bth+\alpha\cdot\mathbf g.
+        \]
+        这里 $\alpha$ 是学习率，也就是深度学习里常说的 learning rate。
+  \item 重复上述步骤，直到策略收敛。
+\end{enumerate}
+\end{tcolorbox}
+
+我们逐步来看这个算法在做什么。第一步，我们让智能体按照目前这套参数 $\bth$ 下的策略，完整地走一条轨迹，从头到尾把 $s_0,a_0,r_0,\dots$ 这条链走完。第二步，我们倒推着把每一步往后的累计回报算出来，这就是我们在策略梯度定理里用到的 $R(\tau)$。第三步，我们把轨迹上每一步的对数策略梯度 $\dfrac{\partial \ln\pi(a_t\mid s_t;\bth)}{\partial\bth}$ 求出来，乘上这条轨迹的回报 $R(\tau)$，这一步正是策略梯度定理给我们的公式——注意这里我们只用了\textbf{一条}轨迹去估计期望，所以它是一个高方差、但无偏的估计。第四步，我们用这个估计出来的梯度 $\mathbf g$，沿着 $\bth\leftarrow\bth+\alpha\cdot\mathbf g$ 这个方向去更新参数——这就是梯度上升。第五步，我们重复这整个过程：不断地采样新的轨迹、估计梯度、更新参数，直到策略收敛为止。
+
+我们把这节课的主线整体串一遍。我们从 value-based 方法在混淆感知态下的失效讲起：因为它的策略只是 $Q$ 值的副产品，本质上是准确定性的，无法在感知相同、需求相反的两个状态之间输出真正的随机动作。于是我们转向 policy-based 的思路，把策略直接参数化成 $\pi(a\mid s;\bth)$，定义目标函数 $J(\bth)$ 为期望累计奖励，用梯度上升去最大化它。为了求出这个梯度，我们先用「乘一个、再除一个 $P(\tau;\bth)$」这个小技巧，把梯度转化成一个对数梯度乘以回报的期望；再用采样和大数定律去近似这个期望；最后，我们把轨迹概率 $P(\tau;\bth)$ 按概率乘法原理拆成链式连乘，发现取对数、求梯度之后，初始状态分布和环境动态这两项都不含 $\bth$、梯度为零，只剩下策略这一项，这样就干净地得到了策略梯度定理。REINFORCE 算法，就是把这条定理用蒙特卡洛采样的方式落地：走一条完整轨迹、倒推每一步的累计回报、乘上对数策略的梯度得到 $\mathbf g$，再沿 $\bth\leftarrow\bth+\alpha\cdot\mathbf g$ 更新参数，如此反复，直到策略收敛。
+
+这节课我们就讲到这里。我们从值函数方法在感知混淆状态下的失效讲起，转向直接参数化策略的思路，一路推导出了策略梯度定理，并落地成了 REINFORCE 算法。下节课我们要讲 PPO——我们会看到，PPO 其实是在我上一讲 TRPO 的基础上，把置信域那个不好求解的约束，换成一个更简单、更粗暴，但同样有效的操作：裁剪（clip）。
+
+
+
+\clearpage
+
+\section{PPO：从置信域到裁剪代理目标函数}
+
+大家好，我是王树森。上节课我们复习了策略梯度和 REINFORCE，再上一讲我们讲了 TRPO——用置信域算法来学习策略网络。这节课我们讲 PPO，也就是 proximal policy optimization，近端策略优化。它是 OpenAI 提出的算法，是当前应用最广泛的强化学习算法之一。PPO 有两个变体：一个叫 PPO-penalty，带惩罚项；一个叫 PPO-clip，带裁剪项。PPO-penalty 可以看作是直接从 TRPO 改过来的；PPO-clip 走的是另一条路，核心是一个裁剪代理目标函数（clipped surrogate objective），也是我们平时说 PPO 时最常指的那个版本。这节课我们要把这个裁剪代理目标函数讲透。
+
+这节课我按下面这个顺序来讲。第一，回顾一下 TRPO 的做法——它求解的到底是一个什么样的优化问题。第二，从硬约束到软约束，看看 PPO 是怎么把 TRPO 的不等式约束换成一个惩罚项的，这就是 PPO-penalty。第三，把这个惩罚项做成动态的，写出带动态 KL 惩罚的完整算法。第四，介绍 PPO-clip 的裁剪思路——不用 KL 散度衡量改动，而是直接用重要性权重去卡。第五，我们要用到 $\min$ 和 $\mathrm{clip}$ 这两个算子，先把它们的梯度分别求清楚。第六，把 PPO 梯度的完整传播链条一层一层拆开来看。第七，也是这节课的落脚点，我们用一张表把六种情况过一遍，直观地看清楚 PPO-clip 到底在什么时候更新参数、什么时候按兵不动。
+
+\subsection{TRPO 的做法回顾}
+
+我们先回顾一下 TRPO 求解的是什么问题。这是我们上节课推导出来的那个式子，这里我们直接拿来用。TRPO 求解的是一个带不等式约束的最大化问题：
+\begin{align}
+\max_{\bth}\quad & \E_t\!\left[r_t(\bth)\,\adv_t\right]\\
+\text{s.t.}\quad & \E_t\!\left[\mathrm{KL}\big[\pi(\cdot\mid s_t;\tol),\,\pi(\cdot\mid s_t;\bth)\big]\right]\le \delta.
+\end{align}
+这里的 $r_t(\bth)=\dfrac{\pi(a_t\mid s_t;\bth)}{\pi(a_t\mid s_t;\tol)}$ 就是我们上节课用重要性采样推导出来的那个比值：分子是新策略网络（参数取当前的 $\bth$）在状态 $s_t$ 下选择动作 $a_t$ 的概率，分母是旧策略网络（参数取上一轮迭代结束时定下来的 $\tol$）在同一个状态下选择同一个动作的概率。$\adv_t$ 是我们对优势函数 $A(s_t,a_t)$ 的估计。目标函数 $\E_t[r_t(\bth)\adv_t]$，就是把重要性权重乘上优势的估计，再求期望，这一步的道理我们在 TRPO 那一讲已经讲得很清楚了——因为我们手头能拿来做采样的轨迹，都是旧策略 $\tol$ 跑出来的，所以要用重要性权重把关于新策略 $\bth$ 的期望换算成关于旧策略 $\tol$ 的期望。
+
+约束里的 KL 散度，衡量的是新策略 $\pi(\cdot\mid s_t;\bth)$ 和旧策略 $\pi(\cdot\mid s_t;\tol)$ 这两个条件概率分布之间的差异，$\delta$ 是我们允许的差异上限。这个约束条件的意思和上节课讲的置信域约束是一回事，只不过这里我们把置信域直接写成了 KL 散度的形式。TRPO 求解这个问题，用的是拉格朗日对偶、KKT 条件，把带不等式约束的最大化问题转化成对偶问题去解，而没有直接去优化下面这个带惩罚项的式子：
+\begin{equation}
+\max_{\bth}\ \E_t\!\left[r_t(\bth)\,\adv_t-\beta\,\mathrm{KL}\big[\pi(\cdot\mid s_t;\tol),\,\pi(\cdot\mid s_t;\bth)\big]\right].
+\end{equation}
+我们看一下这个式子和刚才那个约束优化问题的关系。这其实是把 KL 散度乘上一个系数 $\beta$，作为惩罚项直接减到目标函数里去，变成了一个无约束的最大化问题。这样一来，KL 散度就不必永远严格小于等于 $\delta$ 了——它可以偶尔超过 $\delta$，只要整个式子（目标减去惩罚）还是最大化的，我们就接受。也就是说，约束从一个必须严格满足的**硬约束**，变成了一个可以适度违反的**软约束**。
+
+那为什么 TRPO 没有采用这个软约束的形式呢？问题出在 $\beta$ 身上。$\beta$ 是惩罚系数，它要能在不同的任务之间、甚至同一次训练的不同阶段之间，都取到一个合适的固定值，这件事其实很难做到——训练前期和后期，策略网络对同样幅度的 KL 散度可能有完全不同的容忍度，一个固定的 $\beta$ 顾不过来。正因为选不出一个统一好用的 $\beta$，TRPO 才退回去用了硬约束加共轭梯度（conjugate gradient）这一套，虽然算法更稳，但代价是实现复杂、每一步都要算共轭梯度方向、计算开销高、速度慢。
+
+\begin{tcolorbox}[colback=gray!8,colframe=gray!55,arc=2pt,boxrule=0.6pt,title=\textbf{TRPO 的关键词}]
+拉格朗日对偶 + KKT 条件 $\Rightarrow$ 硬约束下的精确求解 $\Rightarrow$ 实现复杂、速度慢、开销高。PPO 的两个变体，本质上都是想绕开这个麻烦，对 TRPO 做的改进。
+\end{tcolorbox}
+
+\subsection{从硬约束到软约束：PPO-penalty}
+
+刚才我们看到，TRPO 之所以放弃软约束的形式，是因为 $\beta$ 不好选。那我们反过来想：硬约束不好实现，能不能干脆就用软约束，只是想办法把 $\beta$ 这个麻烦解决掉？不等式约束是不是一定要严格遵守，偶尔违反几次会不会影响不大？
+
+顺着这个思路往下想，问题就聚焦到一点：$\beta$ 到底该怎么取。既然一个固定值不合适，那自然的解决办法就是——不用固定值，让 $\beta$ 随着训练动态调整。这样我们就得到了带 KL 惩罚的目标函数，记作 $L^{KLPEN}(\bth)$：
+\begin{equation}
+L^{KLPEN}(\bth)=\E_t\!\left[r_t(\bth)\,\adv_t-\beta\,\mathrm{KL}\big[\pi(\cdot\mid s_t;\tol),\,\pi(\cdot\mid s_t;\bth)\big]\right].
+\end{equation}
+这里 penalty 就是惩罚的意思，跟足球里"点球"是同一个词。这个目标函数在形式上跟我们刚才写的那个带惩罚项的式子长得一模一样，区别只在于：这里的 $\beta$ 不再是一个写死的常数，而是要在训练过程中不断调整的量。这就是 PPO 的第一个变体，PPO-penalty 的雏形，接下来我们把 $\beta$ 怎么调整讲清楚，就得到完整的算法。
+
+\subsection{带动态 KL 惩罚的完整算法}
+
+先确定一个**目标 KL 散度** $d_{\text{targ}}$，也就是我们希望新旧策略之间的 KL 散度大致维持在的水平。训练过程中，我们拿实际算出来的 KL 散度跟这个目标比较，据此调整 $\beta$。
+
+道理很直接：如果新旧策略的 KL 散度比目标小得多，说明这一步更新得太保守了——策略网络"畏手畏脚"，不敢迈大步子，那我们就应该把惩罚系数 $\beta$ 调小一点，让它下一步敢于更新得更大胆一些。反过来，如果 KL 散度比目标大得多，说明这一步迈的步子太大了，新旧策略差得太远，那就应该把 $\beta$ 调大，把步子往回收一收。
+
+那多大算大、多小算小呢？具体的阈值是通过实践确定的，用的是 $1.5$ 倍和 $2$ 倍这两个数。做法是：每一轮都先算出新旧策略之间的 KL 散度
+\begin{equation}
+d=\E_t\!\left[\mathrm{KL}\big[\pi(\cdot\mid s_t;\tol),\,\pi(\cdot\mid s_t;\bth)\big]\right],
+\end{equation}
+然后按下面的规则调整 $\beta$：
+\begin{itemize}[leftmargin=2em]
+  \item 若 $d<d_{\text{targ}}/1.5$（KL 散度比目标的 $1.5$ 分之一还小，说明更新过于保守），令 $\beta\leftarrow\beta/2$；
+  \item 若 $d>d_{\text{targ}}\times 1.5$（KL 散度比目标的 $1.5$ 倍还大，说明更新过于激进），令 $\beta\leftarrow\beta\times 2$。
+\end{itemize}
+这样我们就得到了 PPO 的第一个变体——PPO with Adaptive KL Penalty，带动态 KL 惩罚的 PPO。完整流程写成算法框如下：
+
+\begin{tcolorbox}[colback=gray!4,colframe=black!55,title=\textbf{Algorithm：PPO with Adaptive KL Penalty}]
+\textbf{输入：}初始策略参数 $\bth_0$，初始 KL 惩罚系数 $\beta_0$，目标 KL 散度 $\delta$。\\[2pt]
+\textbf{for} $k=0,1,2,\dots$ \textbf{do}
+\begin{itemize}[leftmargin=2.2em,itemsep=3pt]
+  \item 用当前策略 $\pi_k=\pi(\cdot;\bth_k)$ 与环境交互，收集一批（部分）轨迹 $\mathcal{D}_k$；
+  \item 用任意一种优势估计方法，估计每一步的优势 $\adv_t^{\pi_k}$；
+  \item 求解策略更新：
+  \[
+  \bth_{k+1}=\arg\max_{\bth}\ \mathcal{L}_{\bth_k}(\bth)-\beta_k\,\bar{D}_{KL}(\bth\,\|\,\bth_k),
+  \]
+  实现上是用 Adam 做 $K$ 步 minibatch SGD 来近似求解这个 $\arg\max$；
+  \item \textbf{if} $\bar{D}_{KL}(\bth_{k+1}\,\|\,\bth_k)\ge 1.5\,\delta$ \textbf{then} $\ \beta_{k+1}=2\beta_k$；
+  \item \textbf{else if} $\bar{D}_{KL}(\bth_{k+1}\,\|\,\bth_k)\le \delta/1.5$ \textbf{then} $\ \beta_{k+1}=\beta_k/2$；
+  \item \textbf{end if}
+\end{itemize}
+\textbf{end for}
+\end{tcolorbox}
+
+这里 $\bth_0$ 就是策略网络的初始参数，包括所有权重和偏置；$\beta_0$ 是惩罚系数的初始值；$\delta$ 是我们设定的目标 KL 散度。可以看到，算法框里这几行 if-else 跟我们刚才口头讲的逻辑完全对应：KL 散度超过 $1.5\delta$ 就把惩罚翻倍，低于 $\delta/1.5$ 就把惩罚减半，通过这样一个负反馈把每一步更新的幅度动态地稳定在目标附近。这就是 PPO 的第一个变体，PPO-penalty，它本质上是把 TRPO 的硬约束直接换成了软约束，思路上离 TRPO 最近。
+
+\subsection{PPO-clip：用重要性权重把改动限制在一个范围里}
+
+接下来看 PPO 的第二个变体，也是我们这节课的重点，PPO-clip。
+
+PPO-penalty 是靠动态调整 $\beta$、用 KL 散度来控制新旧策略的差异；PPO-clip 换了一个思路：它不再去算 KL 散度，而是直接盯着重要性权重 $r_t(\bth)$ 本身，把这个比值硬性地限制在一个范围里。
+
+我们知道 $r_t(\bth)=\dfrac{\pi(a_t\mid s_t;\bth)}{\pi(a_t\mid s_t;\tol)}$。如果这个比值恰好等于 $1$，说明新旧策略对这个动作的选择倾向完全一样；如果比值落在 $1$ 附近的一个小邻域里，就说明新旧策略差得不太远。那怎么把 $r_t(\bth)$ 摁在 $1$ 的邻域里呢？PPO-clip 用的是一个裁剪函数 $\mathrm{clip}$。
+
+\begin{tcolorbox}[colback=gray!8,colframe=gray!55,arc=2pt,boxrule=0.6pt,title=\textbf{裁剪函数 $\mathrm{clip}(x,l,r)$}]
+$\mathrm{clip}(x,l,r)$ 的意思是：如果 $x$ 落在 $[l,r]$ 这个区间里，就原样输出 $x$；如果 $x$ 跑到区间左边去了，就把它拉回到左界 $l$；如果 $x$ 跑到区间右边去了，就把它拉回到右界 $r$（$l$ 取 left，$r$ 取 right）。写成一个式子就是先跟右界取 $\min$，再跟左界取 $\max$：
+\[
+\mathrm{clip}(x,l,r)=\max\!\big(\min(x,r),\,l\big).
+\]
+这一步大家可以自己代几个数字进去验证一下，输出确实是对的：$x$ 太大先被 $\min$ 摁到 $r$，$x$ 太小则 $\min(x,r)=x$ 之后再被 $\max$ 顶到 $l$。
+\end{tcolorbox}
+
+回到 PPO。我们要裁剪的对象就是 $r_t(\bth)$，把它摁进 $1$ 的邻域 $[1-\epsilon,1+\epsilon]$ 里。PPO 原论文里 $\epsilon$ 取 $0.2$，所以左界是 $0.8$，右界是 $1.2$。写成分段函数就是：
+\begin{equation}
+\mathrm{clip}\big(r_t(\bth),\,1-\epsilon,\,1+\epsilon\big)=
+\begin{cases}
+1-\epsilon, & r_t(\bth)<1-\epsilon,\\[2pt]
+1+\epsilon, & r_t(\bth)>1+\epsilon,\\[2pt]
+r_t(\bth), & \text{else}.
+\end{cases}
+\end{equation}
+也就是说：如果重要性权重比左界还靠左，输出就锁定在 $0.8$；如果比右界还靠右，输出就锁定在 $1.2$；如果本来就在区间里，原样输出 $r_t(\bth)$ 自己。
+
+有了裁剪，接下来只差最后一步。我们把**未裁剪的项** $r_t(\bth)\adv_t$，和**裁剪后的项** $\mathrm{clip}(r_t(\bth),1-\epsilon,1+\epsilon)\adv_t$，两个取一个 $\min$，再对整个式子求期望，这就得到了这节课的主角——裁剪代理目标函数：
+\begin{equation}
+L^{CLIP}(\bth)=\E_t\!\left[\min\Big(r_t(\bth)\,\adv_t,\ \mathrm{clip}\big(r_t(\bth),1-\epsilon,1+\epsilon\big)\adv_t\Big)\right].
+\end{equation}
+为什么要取 $\min$，我们放到下一小节结合梯度和六种情况细讲；这里先把"近端"两个字的来历说清楚：$r_t(\bth)$ 是新旧策略概率之比，用 $\mathrm{clip}$ 把它摁在 $1$ 附近一个宽度为 $2\epsilon$ 的小邻域里，本质上就是不允许新策略在一步之内跑得离旧策略太远——这正是 proximal（近端）这个词想表达的意思，跟 TRPO 用置信域约束去限制 $\bth$ 离 $\tol$ 太远，是同一件事的两种不同实现方式。
+
+\subsection{两个关键算子的梯度：$\min$ 与 $\mathrm{clip}$}
+
+要求 $L^{CLIP}(\bth)$ 的梯度，绕不开 $\min$ 和 $\mathrm{clip}$ 这两个算子。我们先把它们各自的梯度求清楚，后面推整条链式法则的时候直接拿来用。
+
+先看 $\min(x,y)$。它输出的是 $x,y$ 两者中较小的那一个。如果 $x\le y$，输出的就是 $x$，那 $x$ 对自己的梯度当然是 $1$；如果 $x>y$，输出的是 $y$，跟 $x$ 无关，$x$ 的梯度就是 $0$。对 $y$ 求梯度是同样的道理，只是角色对调：
+\begin{equation}
+\frac{\partial\min(x,y)}{\partial x}=
+\begin{cases}1, & x\le y,\\ 0, & \text{else},\end{cases}
+\qquad
+\frac{\partial\min(x,y)}{\partial y}=
+\begin{cases}1, & y<x,\\ 0, & \text{else}.\end{cases}
+\end{equation}
+
+再看 $\mathrm{clip}(x,a,b)$。如果 $x$ 落在 $[a,b]$ 里面，输出就是 $x$ 本身、没有被改动，那对 $x$ 的梯度是 $1$；如果 $x$ 跑到区间外面去了，不管是被拉到左界 $a$ 还是右界 $b$，输出的都是一个跟 $x$ 无关的常数，常数的梯度自然是 $0$：
+\begin{equation}
+\frac{\partial\,\mathrm{clip}(x,a,b)}{\partial x}=
+\begin{cases}1, & a\le x\le b,\\ 0, & \text{else}.\end{cases}
+\end{equation}
+
+我们可以换一个角度来理解这两个算子的梯度：它们本质上都是在做"选择"或者说"开关"。$\min$ 把梯度全部分配给被选中的那个较小的自变量，另一个自变量的梯度直接记零；$\mathrm{clip}$ 只有在输入落在裁剪区间内部的时候，才让梯度原样通过（系数为 $1$），一旦被截断到边界，输出就变成了常数，梯度立刻归零。把这两个算子的"开关"性质理解透了，后面整条链式法则一层一层拆开，看起来就会非常自然。
+
+这里要提醒一句：严格从数学上讲，这两个梯度在临界点上其实是不可导的——$\min(x,y)$ 在 $x=y$ 处不可导，$\mathrm{clip}(x,a,b)$ 在 $x=a$ 或 $x=b$ 处也不可导。我们这里之所以仍然给出这样一个分段的梯度定义，是因为这是 PyTorch 等深度学习框架实际采用的约定——在临界点上直接取某一侧的极限值当作梯度。既然后面所有的代码实现都要靠这些框架的自动求导，我们就沿用这套约定。
+
+\subsection{PPO 里梯度的传播}
+
+现在把裁剪代理目标函数和刚才这三个梯度公式拼到一起，看梯度到底是怎么传播的。先写出单步的裁剪目标：
+\begin{equation}
+L^{CLIP}_t(\bth)=\min\Big(r_t(\bth)A_t,\ \mathrm{clip}\big(r_t(\bth),1-\epsilon,1+\epsilon\big)A_t\Big).
+\end{equation}
+我们的目标是最大化 $L^{CLIP}_t(\bth)$，但 Adam 这类主流深度学习优化器做的是最小化。这两件事怎么统一呢？很简单，加一个负号——对 $-L^{CLIP}_t(\bth)$ 求梯度并最小化它，等价于最大化 $L^{CLIP}_t(\bth)$。
+
+$-L^{CLIP}_t$ 里含 $\bth$ 的地方，是 $r_t(\bth)$ 和裁剪后的 $\mathrm{clip}(r_t(\bth))$，而 $\bth$ 又只出现在 $\pi(a_t\mid s_t;\bth)$ 这一处（回忆一下 $r_t(\bth)$ 是一个分式，分子是 $\pi(a_t\mid s_t;\bth)$，分母是 $\pi(a_t\mid s_t;\tol)$，分母不含 $\bth$）。所以我们先对 $\pi(a_t\mid s_t;\bth)$ 求梯度，最后再用链式法则接到 $\bth$ 上去。
+
+$-L^{CLIP}_t$ 对 $\pi(a_t\mid s_t;\bth)$ 求梯度，要用链式法则。因为 $L^{CLIP}_t$ 本身是 $\min$ 取出来的，而 $\min$ 里的两个自变量——$r_t(\bth)A_t$ 和 $\mathrm{clip}(r_t(\bth))A_t$——各自又可以继续沿着链式法则往下拆，所以整个梯度是两条链式法则路径的求和：
+\begin{equation}
+\begin{aligned}
+\frac{\partial\,(-L^{CLIP}_t)}{\partial\pi(a_t\mid s_t;\bth)}
+=\frac{\partial\,(-L^{CLIP}_t)}{\partial L^{CLIP}_t}
+\Bigg(&\frac{\partial L^{CLIP}_t}{\partial\, r_t(\bth)A_t}\cdot\frac{\partial\, r_t(\bth)A_t}{\partial\, r_t(\bth)}\\
++&\frac{\partial L^{CLIP}_t}{\partial\,\mathrm{clip}(r_t(\bth))A_t}\cdot\frac{\partial\,\mathrm{clip}(r_t(\bth))A_t}{\partial\,\mathrm{clip}(r_t(\bth))}\cdot\frac{\partial\,\mathrm{clip}(r_t(\bth))}{\partial\, r_t(\bth)}\Bigg)
+\cdot\frac{\partial\, r_t(\bth)}{\partial\pi(a_t\mid s_t;\bth)}.
+\end{aligned}
+\end{equation}
+
+我们一项一项地把它们填进去。
+
+最前面 $\dfrac{\partial\,(-L^{CLIP}_t)}{\partial L^{CLIP}_t}$，就是那个负号，等于 $-1$。
+
+第一条链路的第一项 $\dfrac{\partial L^{CLIP}_t}{\partial\, r_t(\bth)A_t}$，是 $\min$ 算子对它第一个自变量求梯度：如果 $r_t(\bth)A_t$ 小于等于第二个自变量，输出 $1$，否则输出 $0$；紧接着 $\dfrac{\partial\, r_t(\bth)A_t}{\partial\, r_t(\bth)}$ 就是 $A_t$。
+
+第二条链路的第一项 $\dfrac{\partial L^{CLIP}_t}{\partial\,\mathrm{clip}(r_t(\bth))A_t}$，是 $\min$ 算子对它第二个自变量求梯度：如果第二个自变量小于第一个，输出 $1$，否则输出 $0$；接下来 $\dfrac{\partial\,\mathrm{clip}(r_t(\bth))A_t}{\partial\,\mathrm{clip}(r_t(\bth))}$ 是 $A_t$；再接下来 $\dfrac{\partial\,\mathrm{clip}(r_t(\bth))}{\partial\, r_t(\bth)}$，就是我们刚才求过的 $\mathrm{clip}$ 函数的梯度：如果 $r_t(\bth)$ 落在裁剪区间 $[1-\epsilon,1+\epsilon]$ 里，输出 $1$，否则输出 $0$。
+
+最外层 $\dfrac{\partial\, r_t(\bth)}{\partial\pi(a_t\mid s_t;\bth)}$，因为 $r_t(\bth)$ 是 $\pi(a_t\mid s_t;\bth)$ 除以 $\pi(a_t\mid s_t;\tol)$，只有分子含 $\pi(a_t\mid s_t;\bth)$，所以这个梯度就是 $\dfrac{1}{\pi(a_t\mid s_t;\tol)}$。
+
+把这些逐项代回去，就得到 PPO-clip 关于策略网络输出的完整梯度：
+\begin{equation}
+\begin{aligned}
+\frac{\partial\,(-L^{CLIP}_t)}{\partial\pi(a_t\mid s_t;\bth)}=-1\cdot\Bigg(
+&\begin{cases}1, & r_t(\bth)A_t\le\mathrm{clip}(r_t(\bth),1-\epsilon,1+\epsilon)A_t,\\ 0, & \text{else}\end{cases}\!\!\cdot A_t\\
++&\begin{cases}1, & \mathrm{clip}(r_t(\bth),1-\epsilon,1+\epsilon)A_t<r_t(\bth)A_t,\\ 0, & \text{else}\end{cases}\!\!\cdot A_t\\
+&\quad\cdot\begin{cases}1, & 1-\epsilon\le r_t(\bth)\le 1+\epsilon,\\ 0, & \text{else}\end{cases}\Bigg)\cdot\frac{1}{\pi(a_t\mid s_t;\tol)}.
+\end{aligned}
+\end{equation}
+这个式子看起来长，但结构其实很清楚：第一大项对应"$\min$ 选中了未裁剪项"的情形，第二大项对应"$\min$ 选中了裁剪项、并且 $r_t(\bth)$ 本身还落在裁剪区间内"的情形；最外面统一乘上 $\dfrac{1}{\pi(a_t\mid s_t;\tol)}$ 这个跟 $\bth$ 无关的常数因子。下一节我们就靠这个式子，把六种可能的情况一一对上号。
+
+\subsection{六种情况的直观分析}
+
+我们把上面这条梯度公式拆成六种具体情况，直观地看每一种情况下策略到底更不更新。下面这张表来自格罗宁根大学（University of Groningen）Daniel Bick 的论文《Towards Delivering a Coherent Self-Contained Explanation of Proximal Policy Optimization》。
+
+\begin{center}
+\renewcommand{\arraystretch}{1.35}
+\begin{tabular}{c|c|c|c|c|c|c}
+\hline
+ & $r_t(\bth)$ 的位置 & $A_t$ & $\min$ 的返回值 & 目标被裁剪 & 目标符号 & 梯度\\
+\hline
+1 & $r_t(\bth)\in[1-\epsilon,1+\epsilon]$ & $+$ & $r_t(\bth)A_t$ & 否 & $+$ & \checkmark\\
+2 & $r_t(\bth)\in[1-\epsilon,1+\epsilon]$ & $-$ & $r_t(\bth)A_t$ & 否 & $-$ & \checkmark\\
+3 & $r_t(\bth)<1-\epsilon$ & $+$ & $r_t(\bth)A_t$ & 否 & $+$ & \checkmark\\
+4 & $r_t(\bth)<1-\epsilon$ & $-$ & $(1-\epsilon)A_t$ & 是 & $-$ & $\mathbf{0}$\\
+5 & $r_t(\bth)>1+\epsilon$ & $+$ & $(1+\epsilon)A_t$ & 是 & $+$ & $\mathbf{0}$\\
+6 & $r_t(\bth)>1+\epsilon$ & $-$ & $r_t(\bth)A_t$ & 否 & $-$ & \checkmark\\
+\hline
+\end{tabular}
+\end{center}
+
+先说清楚每一列的含义。第一列是 $r_t(\bth)$ 相对于裁剪区间 $[1-\epsilon,1+\epsilon]$ 的位置，它衡量新旧策略对动作 $a_t$ 的选择倾向差了多少。第二列是优势 $A_t$ 的正负——优势函数是这个动作的动作价值减去这个状态下所有动作的平均动作价值（也就是状态价值），$A_t>0$ 说明这个动作比平均水平好，$A_t<0$ 说明比平均水平差。第三列是 $\min$ 算子实际输出的是哪一项。第四列说明目标是否被裁剪过。第五列是目标值的符号。第六列是梯度：打勾表示梯度不为零、策略会更新，$\mathbf{0}$ 表示梯度为零、策略按兵不动。
+
+我们逐行来看。
+
+\textbf{情况一、二。} $r_t(\bth)$ 落在邻域 $[1-\epsilon,1+\epsilon]$ 里，不管 $A_t$ 是正是负，$\min$ 输出的都是未裁剪的 $r_t(\bth)A_t$，没有发生裁剪，梯度存在。$A_t$ 为正说明动作好，我们要提高选它的概率；$A_t$ 为负说明动作差，我们要降低选它的概率——不管是提高还是降低，只要 $r_t(\bth)$ 还在邻域里，这一步更新就被允许，这正是"近端"约束本该有的样子：改动幅度不大，就放行。
+
+\textbf{情况三。} $r_t(\bth)<1-\epsilon$，说明当前策略 $\pi(\cdot;\bth)$ 选 $a_t$ 的概率明显低于旧策略 $\pi(\cdot;\tol)$。这时如果 $A_t$ 为正，说明这个动作其实是好动作，而当前策略却在压低它的概率——那我们当然应该纠正过来，把梯度设为正、提高它的概率。这里虽然 $r_t(\bth)$ 已经在邻域外面了，但并没有发生裁剪：因为未裁剪项是 $r_t(\bth)A_t$，裁剪项是 $(1-\epsilon)A_t$，而 $A_t>0$ 且 $r_t(\bth)<1-\epsilon$，所以 $r_t(\bth)A_t<(1-\epsilon)A_t$，$\min$ 挑出的正是较小的未裁剪项。目标没被裁剪，梯度存在，允许更新。
+
+\textbf{情况四。} 同样 $r_t(\bth)<1-\epsilon$，但这次 $A_t$ 为负，说明这个动作本来就差，而当前策略选它的概率已经比旧策略更低了。既然已经在压低一个坏动作的概率，就没必要压得更低——所以这里梯度直接设为零，不更新。对应到公式上，这时未裁剪项 $r_t(\bth)A_t$ 反而比裁剪项 $(1-\epsilon)A_t$ 大（两边乘的是负数 $A_t$，不等号方向翻转），$\min$ 挑出的是裁剪项 $(1-\epsilon)A_t$，目标被裁剪，梯度归零。
+
+\textbf{情况五。} $r_t(\bth)>1+\epsilon$，$A_t$ 为正：当前策略选这个好动作的概率已经比旧策略更高了，而且已经超出了邻域。既然这个好动作的概率已经抬得够高了，就没必要继续往上抬——这是裁剪发挥作用的地方：$\mathrm{clip}$ 把 $r_t(\bth)$ 摁到 $1+\epsilon$，裁剪项 $(1+\epsilon)A_t$ 小于未裁剪项 $r_t(\bth)A_t$（$A_t>0$），$\min$ 挑中裁剪项，目标被裁剪，梯度归零，不再进一步贪婪地推高这个动作的概率。
+
+\textbf{情况六。} $r_t(\bth)>1+\epsilon$，但 $A_t$ 为负：这个动作本来就差，当前策略选它的概率却反而比旧策略更高，这显然是要纠正的——应该抓紧把概率降下来，所以梯度不为零，方向是让概率下降。这里有一个容易被忽略的细节：虽然 $r_t(\bth)$ 已经跑到邻域右边去了，目标却依然没有被裁剪。原因是：裁剪项是 $(1+\epsilon)A_t$，未裁剪项是 $r_t(\bth)A_t$，$A_t$ 是负的，两边同乘负数不等号方向翻转，所以 $r_t(\bth)A_t<(1+\epsilon)A_t$，$\min$ 挑出的仍然是较小的未裁剪项 $r_t(\bth)A_t$，目标没被裁剪，梯度存在，允许更新。
+
+把六种情况放在一起看，可以得到一个非常简洁的结论：**策略只在两种情况下更新**——$r_t(\bth)$ 落在邻域里（情况一、二）；或者 $r_t(\bth)$ 虽然没落在邻域里，但优势函数正引领着它往邻域方向走（情况三、六）。反之，如果优势函数想把 $r_t(\bth)$ 进一步推离邻域（情况四、五），裁剪就把梯度截断为零，不让参数继续朝那个方向更新，从而避免了过度贪婪的更新步子。这正是 PPO-clip 用一个简单的裁剪算子，实现"近端"这个约束的核心机制。
+
+\subsection{小结}
+
+这节课我们就讲到这里。我们从 TRPO 的硬约束讲起，看到把它换成软的 KL 惩罚项，就得到了 PPO 的第一个变体；再换一种思路，直接用裁剪把重要性权重摁在 1 的邻域里，就得到了 PPO-clip；最后我们把裁剪目标函数的梯度一层一层拆开，看清楚了它到底在什么时候更新、什么时候按兵不动。需要说明的是，PPO 真正在代码里用的目标函数并不只有今天这一项，它还有价值函数损失项和熵正则项，这两项都要用到一个我们还没讲过的量——优势函数的估计。下节课我们就讲这个：广义优势估计，GAE。
+
+
+
+\clearpage
+
+\section{广义优势估计 GAE：偏差与方差的权衡}
+
+大家好，我是王树森。上节课我们讲了 PPO 的裁剪代理目标函数，公式里有一项 $\adv_t$，也就是优势函数的估计，我们当时没有展开讲它是怎么算出来的。这节课我们就来补上这一块——广义优势估计，Generalized Advantage Estimation，简称 GAE。它不是 PPO 独有的东西，TRPO 里也用它来估计优势函数。可以说，GAE 是把这一整套策略梯度类算法真正训练起来的一块关键拼图。
+
+这节课我们按这样一条线索来讲：先回顾一下优势函数本身是什么；然后从最朴素的单步 TD 出发，一路写到无穷步，看看优势函数可以怎样被估计；接着我们要讲清楚蒙特卡洛这一端的估计为什么方差大、又为什么无偏；再借助 TD error 和一种叫望远镜求和的技巧，把这些不同阶数的估计器统一写成同一个形式；有了这个统一形式，我们才能引入 GAE 真正的做法——对这些估计器做一个指数加权平均；然后我们看这个指数加权平均在两个端点上分别退化成什么、以及论文里 $\gamma$ 这个参数一个比较特殊的理解视角；最后落到代码实现，把公式改写成一个从后往前的递推，再跑一个具体的小例子，把每一步都算一遍。
+
+\subsection{回顾优势函数}
+
+我们先把优势函数 $A(s_t,a_t)$ 这个记号捡回来。它衡量的是这样一件事：我站在状态 $s_t$，如果采取动作 $a_t$，比起「平均意义上」应该采取的动作，能好多少。写成公式就是
+\[
+A(s_t,a_t)=Q_\pi(s_t,a_t)-V_\pi(s_t).
+\]
+等式右边第一项 $Q_\pi(s_t,a_t)$，是动作价值（action value）——从 $s_t$ 出发、并且强制第一步采取 $a_t$，之后未来所有回报的期望；第二项 $V_\pi(s_t)$，是状态价值（state value）——从 $s_t$ 出发，动作也按策略 $\pi$ 采样，未来所有回报的期望。
+
+这里我要多说一句 $V_\pi(s_t)$ 是怎么来的，因为它直接决定了优势的含义。$V_\pi(s_t)$ 其实就是把 $Q_\pi(s_t,\cdot)$ 按照策略 $\pi$ 在 $s_t$ 处给每个动作分配的概率，做一次加权平均——所以它是「平均动作价值」。于是你拿一个具体动作的 $Q_\pi(s_t,a_t)$，去减这个平均水平 $V_\pi(s_t)$，剩下来的就正是「这个动作比平均好多少」，这正是优势（advantage）这个名字的来历。如果 $A(s_t,a_t)>0$，说明 $a_t$ 比平均要好，我们希望策略更多地往这个动作倾斜；如果 $A(s_t,a_t)<0$，就该少做这件事。这也是为什么我们在策略梯度里选择用优势去加权对数概率的梯度，而不是直接用回报或者动作价值——优势把「这个动作好不好」和「这个状态本身好不好」这两件事拆开了，只留下前者。
+
+再强调一遍它们都是期望：$Q_\pi(s_t,a_t)$ 是从 $s_t$ 出发、执行 $a_t$ 之后所有未来回报的期望；$V_\pi(s_t)$ 是从 $s_t$ 出发、未来回报的期望，只是这里的动作也要对 $\pi$ 求一次期望。两者相减，$Q_\pi(s_t,a_t)-V_\pi(s_t)$，就是 $a_t$ 相对平均动作的优势。
+
+\subsection{对优势进行估计：从单步 TD 到无穷步}
+
+问题是，$Q_\pi$ 和 $V_\pi$ 都是期望，我们并不知道它们的真实值，必须想办法去估计。我们借助两个贝尔曼方程来解决这个问题。
+
+第一个，是动作价值的贝尔曼方程：
+\[
+Q^\pi(s_t,a_t)=\E_{s_{t+1}\sim P}\big[\,r_t+\gamma V^\pi(s_{t+1})\,\big].
+\]
+它告诉我们，$Q^\pi(s_t,a_t)$ 可以用右边这个期望等价替换。中括号里的这一项，$r_t+\gamma V^\pi(s_{t+1})$，由两部分组成：一部分是当前时间步真实拿到的奖励 $r_t$，另一部分是价值函数 $V^\pi$ 对下一时刻状态 $s_{t+1}$ 的估计，再乘上折扣 $\gamma$。既然 $Q^\pi(s_t,a_t)$ 等于这个式子的期望，我们就可以\textbf{直接用这个式子本身}去估计 $Q^\pi(s_t,a_t)$——这正是从「真实值是某个期望」到「用一次采样去近似这个期望」的标准套路。
+
+我们把「用这个式子估计 $Q(s_t,a_t)$，再减去 $V(s_t)$」这一整套操作，叫做一个优势估计器（advantage estimator）：
+\[
+r_t+\gamma V(s_{t+1})-V(s_t).
+\]
+这就是我们在《Actor-Critic》那节课里见过的 TD error，这里为了强调它是对状态价值 $V$ 做的时序差分，我们多写一个上标 $V$，记作 $\delta_t^V$：
+\[
+\delta_t^V=r_t+\gamma V(s_{t+1})-V(s_t).
+\]
+它只用了一个真实采样的奖励 $r_t$，所以我们把它叫做单步优势估计器（one-step advantage estimator）。
+
+接下来看第二个贝尔曼方程，这次是状态价值的贝尔曼方程：
+\[
+V^\pi(s_{t+1})=\E_{a_{t+1},s_{t+2}}\big[\,r_{t+1}+\gamma V^\pi(s_{t+2})\,\big].
+\]
+它说的是：$s_{t+1}$ 这个状态的状态价值，等于「当前这一步的即时奖励 $r_{t+1}$，加上 $\gamma$ 倍下一时刻状态价值 $V^\pi(s_{t+2})$」的期望。
+
+我们盯着这两个式子看一眼，会发现一件很方便的事：第一个式子里出现的 $V^\pi(s_{t+1})$，正好就是第二个式子左边定义的那个量。于是我们可以把第二个式子代进第一个式子，把 $V^\pi(s_{t+1})$ 换掉：
+\begin{align*}
+Q^\pi(s_t,a_t)
+&=\E_{s_{t+1}}\Big[\,r_t+\gamma\,\E_{a_{t+1},s_{t+2}}\big[r_{t+1}+\gamma V^\pi(s_{t+2})\big]\Big]\\
+&=\E_{s_{t+1},a_{t+1},s_{t+2}}\big[\,r_t+\gamma r_{t+1}+\gamma^2 V^\pi(s_{t+2})\,\big].
+\end{align*}
+展开之后我们立刻看到，$r_t+\gamma r_{t+1}+\gamma^2 V(s_{t+2})$ 同样可以用来估计 $Q^\pi(s_t,a_t)$。这样我们就得到了第二种优势估计：
+\[
+r_t+\gamma r_{t+1}+\gamma^2 V(s_{t+2})-V(s_t).
+\]
+这一次我们用了两个真实采样的奖励，$r_t$ 和 $r_{t+1}$，只有 $\gamma^2 V(s_{t+2})$ 这一项是价值函数给出的估计。我们把它叫做两步优势估计器（two-step advantage estimator）。
+
+到这里规律已经很清楚了：能写出一步的、两步的，自然就能一路写下去，写出三步、四步……一直到无穷步：
+\[
+r_t+\gamma r_{t+1}+\gamma^2 r_{t+2}+\gamma^3 r_{t+3}+\cdots-V(s_t).
+\]
+这个式子里，我们把 $r_t,r_{t+1},r_{t+2},\dots$ 一路真实采样到回合结束，所以最后不再需要用价值函数去「自举」收尾——如果是有限步截断，末尾本该还有一项 $\gamma^n V(s_{t+n})$，但采到底之后这一项就不需要了。这就是无穷步优势估计器，本质上就是\textbf{蒙特卡洛统计}（Monte Carlo，简称 MC）。我们在 REINFORCE 算法里用的，正是这样一整条轨迹的估计方式。
+
+\subsection{蒙特卡洛估计的方差与偏差}
+
+我们停下来仔细看看蒙特卡洛这一端。它是从时间步 $t$ 开始，一路收集真实奖励，直到回合结束，用的全都是环境真实给的反馈。
+
+它的特点是方差大。为什么方差大？因为每一次动作都是依据策略 $\pi$ 随机采样出来的，状态转移也可能是随机的——从状态 $s$ 出发，第一步动作有随机性，环境转移到下一个状态又叠加一层随机性，到了新状态再采取动作又是一层随机性……一条长长的轨迹，就是把这一层一层的随机性累积起来。走得越远，累积的随机来源就越多，整条轨迹的真实回报作为一个随机变量，波动自然就很大。这就是蒙特卡洛回报方差高的原因。
+
+但反过来，这份高方差恰恰是无偏性的必然代价。因为蒙特卡洛全程没有用任何带偏的估计去替换真实奖励，所以它偏差极低。换句话说：想要无偏，就得把一整条充满随机性的轨迹原样采下来，随机性就会转化成方差；想要把方差压下去，就必须在某个位置改用价值函数的估计去截断轨迹，而这个估计本身是有偏的。偏差和方差就是这样此消彼长——这也是我们在《策略梯度与 Baseline》那节课里反复提到的那种权衡，只不过这里权衡的方式换成了「从哪一步开始自举」。
+
+我们再看一眼这个式子：减号前面那一长串
+\[
+r_t+\gamma r_{t+1}+\gamma^2 r_{t+2}+\gamma^3 r_{t+3}+\cdots,
+\]
+就是从时刻 $t$ 开始的完整折扣回报；减去 $V(s_t)$ 之后，就是无穷步优势估计器。所以蒙特卡洛这一端，是「真实但抖动大」的那一端。
+
+\subsection{N 步优势估计器里的方差与偏差}
+
+现在我们把单步、两步、一直到无穷步这些估计器，统一放进 $\adv_t^{(k)}$ 这个记号里来看。上标 $(k)$ 表示这是 $k$ 步优势估计器，hat 表示这是对真实优势 $A_t$ 的一个估计。
+
+先看 $k=1$：
+\[
+\adv_t^{(1)}=r_t+\gamma V(s_{t+1})-V(s_t).
+\]
+它只用了一个真实奖励 $r_t$，剩下全靠价值函数去估计，所以它偏差高、方差低——这是「高偏差、低方差」的一端。
+
+再看 $k=2$：
+\[
+\adv_t^{(2)}=r_t+\gamma r_{t+1}+\gamma^2 V(s_{t+2})-V(s_t).
+\]
+比起 $\adv_t^{(1)}$，它多用了一个真实奖励 $r_{t+1}$，所以更接近真实情况一些——偏差略微下降，但代价是多累积了一步随机性，方差略微上升。
+
+一直推到无穷步 $\adv_t^{(\mathrm{inf})}$：
+\[
+\adv_t^{(\mathrm{inf})}=r_t+\gamma r_{t+1}+\gamma^2 r_{t+2}+\gamma^3 r_{t+3}+\cdots-V(s_t).
+\]
+它用的是一整条轨迹的真实奖励，这是「低偏差、高方差」的另一端。
+
+我们把这一族从一步到 $k$ 步的估计器写成一个通式：
+\[
+\adv_t^{(k)}=\sum_{l=0}^{k-1}\gamma^{l}\,r_{t+l}+\gamma^{k}V(s_{t+k})-V(s_t).
+\]
+它由三部分组成：第一部分 $\sum_{l=0}^{k-1}\gamma^l r_{t+l}$，是前 $k$ 步真实拿到的、按 $\gamma^l$ 折扣的奖励；第二部分 $\gamma^k V(s_{t+k})$，是第 $k$ 步用价值函数做的自举，把后面还没发生的部分接上；第三部分 $-V(s_t)$，是作为基线减掉的当前状态价值。$k$ 越大，第一部分包含的真实采样越多、偏差越低，但方差也越大；$k$ 越小，越依赖价值函数的自举，偏差越高，但方差越低。这正是我们接下来要去平衡的两端。
+
+\subsection{用 $\delta_t^V$ 表示各阶估计器：望远镜求和}
+
+这些不同阶数的估计器之间的关系，其实可以用一个记号统一表示——就是我们刚才定义的 TD error $\delta_t^V$。我们一步一步来看它是怎么把 $\adv_t^{(k)}$ 都装进同一个形式里的。
+
+先看最简单的情形：$\adv_t^{(1)}$ 本身就等于 $\delta_t^V$，
+\[
+\adv_t^{(1)}=r_t+\gamma V(s_{t+1})-V(s_t)=\delta_t^V.
+\]
+这一步不需要证明，因为 $\delta_t^V$ 就是照着 $\adv_t^{(1)}$ 的样子定义出来的。
+
+再看 $\adv_t^{(2)}$，我们想说明
+\[
+\adv_t^{(2)}=\delta_t^V+\gamma\,\delta_{t+1}^V.
+\]
+这里要用到一个很有用的技巧，叫望远镜求和（telescoping sum）：把几个式子加在一起时，中间的项会两两抵消，最后只剩下头和尾，就像一节一节收起来的望远镜。
+
+我们具体算一遍。$\delta_t^V$ 我们已经知道是 $r_t+\gamma V(s_{t+1})-V(s_t)$。仿照同样的定义，$\delta_{t+1}^V$ 就是
+\[
+\delta_{t+1}^V=r_{t+1}+\gamma V(s_{t+2})-V(s_{t+1}).
+\]
+我们在等式两边同时乘上 $\gamma$：
+\[
+\gamma\,\delta_{t+1}^V=\gamma r_{t+1}+\gamma^2 V(s_{t+2})-\gamma V(s_{t+1}).
+\]
+现在把 $\delta_t^V$ 和 $\gamma\,\delta_{t+1}^V$ 加在一起。我们盯着这两个式子里都出现的 $V(s_{t+1})$：$\delta_t^V$ 里带的是 $+\gamma V(s_{t+1})$，而 $\gamma\,\delta_{t+1}^V$ 里带的是 $-\gamma V(s_{t+1})$——符号正好相反，两者相加时恰好抵消掉。抵消之后剩下的就是
+\[
+\delta_t^V+\gamma\,\delta_{t+1}^V=r_t+\gamma r_{t+1}+\gamma^2 V(s_{t+2})-V(s_t),
+\]
+这正是我们前面写出来的 $\adv_t^{(2)}$。所以 $\adv_t^{(2)}=\delta_t^V+\gamma\delta_{t+1}^V$，我们证完了。
+
+这个「中间项抵消」的模式可以一路推广下去：每多加一步 $\gamma^l\delta_{t+l}^V$，就会用同样的方式消掉一个价值函数项，把它换成下一步的真实奖励。推广到 $k$ 步，我们就得到
+\[
+\adv_t^{(k)}=\sum_{l=0}^{k-1}\gamma^{l}\,\delta_{t+l}^V.
+\]
+也就是说，$k$ 步优势估计器，等于从 $\delta_t^V$ 开始、按 $\gamma^l$ 加权的连续 $k$ 个 TD error 的和。这个形式非常干净，后面 GAE 的推导和代码实现，都是建立在它之上的。
+
+\subsection{GAE：用指数加权平均平衡偏差与方差}
+
+我们已经看到，$\adv_t^{(1)}$ 和 $\adv_t^{(\mathrm{inf})}$ 是两个走向极端的估计器——一个偏差高、方差低，一个偏差低、方差高，都太极端了。GAE 要做的事情，就是不在这两个极端里二选一，而是把所有阶数的估计器 $\adv_t^{(1)},\adv_t^{(2)},\dots$ 混合起来，做一个加权平均，用权重去调节这个偏差-方差的平衡点。
+
+那这个权重该怎么取？我们借用概率论里的一个分布来找直觉，叫几何分布。回忆一下几何分布的定义：在独立重复试验中，试验次数预先不确定，设每次试验成功的概率为 $\lambda$，一直试验到成功一次为止，用 $X$ 表示所需的试验次数，那么 $X$ 的分布律是
+\[
+P\{X=k\}=(1-\lambda)^{k-1}\lambda,\qquad k=1,2,\dots
+\]
+就像掷一枚硬币，不知道要掷多少次，每次正面朝上的概率是 $\lambda$，一直掷到正面朝上为止——这就是参数为 $\lambda$ 的几何分布。
+
+GAE 对 $\adv_t^{(1)},\adv_t^{(2)},\dots$ 的加权方式，形式上和这个几何分布是「镜像」的：
+\[
+\adv_t^{\mathrm{GAE}(\gamma,\lambda)}=(1-\lambda)\big(\adv_t^{(1)}+\lambda\,\adv_t^{(2)}+\lambda^2\,\adv_t^{(3)}+\cdots\big).
+\]
+我们对着权重数一遍：$k=1$ 时权重是 $1-\lambda$，$k=2$ 时权重是 $(1-\lambda)\lambda$，$k=3$ 时权重是 $(1-\lambda)\lambda^2$……几何分布是首项 $\lambda$、公比 $1-\lambda$；而这里的权重恰好反过来，首项是 $1-\lambda$、公比是 $\lambda$。两者形式互为镜像，这正是 GAE 被称为「指数加权平均」的原因。
+
+既然是加权平均，我们自然要检查一下：所有权重加起来是不是等于 1？把权重全部加在一起：
+\[
+(1-\lambda)\big(1+\lambda+\lambda^2+\cdots+\lambda^\infty\big).
+\]
+括号里 $1+\lambda+\lambda^2+\cdots$ 是一个无穷等比级数，公比是 $\lambda$，它的和是 $\dfrac{1}{1-\lambda}$。所以整个式子就是 $(1-\lambda)\cdot\dfrac{1}{1-\lambda}=1$。权重和确实是 1，说明这真的是一个加权平均，而不是随手拍出来的一组数——乘上 $(1-\lambda)$ 这个因子，就是为了做归一化，让它成为一个真正的加权平均。
+
+\subsection{把 GAE 化简成 $\delta^V$ 的求和}
+
+现在我们来把这个指数加权平均具体化简一遍，看它最后能不能变成一个更简洁的形式。思路是：先把每一个 $\adv_t^{(k)}$ 都用上一节证明的 $\delta^V$ 求和公式代进去，再把属于同一个 $\delta^V$ 的系数收集到一起。我们把整个推导过程完整地过一遍：
+\begin{align*}
+\adv_t^{\mathrm{GAE}(\gamma,\lambda)}
+&=(1-\lambda)\big(\adv_t^{(1)}+\lambda\,\adv_t^{(2)}+\lambda^2\,\adv_t^{(3)}+\cdots\big)\\
+&=(1-\lambda)\Big(\delta_t^V+\lambda\big(\delta_t^V+\gamma\delta_{t+1}^V\big)+\lambda^2\big(\delta_t^V+\gamma\delta_{t+1}^V+\gamma^2\delta_{t+2}^V\big)+\cdots\Big)\\
+&=(1-\lambda)\Big(\delta_t^V\big(1+\lambda+\lambda^2+\cdots\big)+\gamma\delta_{t+1}^V\big(\lambda+\lambda^2+\cdots\big)\\
+&\qquad\qquad+\gamma^2\delta_{t+2}^V\big(\lambda^2+\lambda^3+\cdots\big)+\cdots\Big)\\
+&=(1-\lambda)\Big(\delta_t^V\,\tfrac{1}{1-\lambda}+\gamma\lambda\,\delta_{t+1}^V\,\tfrac{1}{1-\lambda}+\gamma^2\lambda^2\,\delta_{t+2}^V\,\tfrac{1}{1-\lambda}+\cdots\Big)\\
+&=\sum_{l=0}^{\infty}(\gamma\lambda)^{l}\,\delta_{t+l}^V.
+\end{align*}
+
+我们逐行看这个化简在做什么。第一行到第二行，我们只是把每个 $\adv_t^{(k)}$ 换成了它的 $\delta^V$ 求和形式——$\adv_t^{(1)}=\delta_t^V$，$\adv_t^{(2)}=\delta_t^V+\gamma\delta_{t+1}^V$，$\adv_t^{(3)}=\delta_t^V+\gamma\delta_{t+1}^V+\gamma^2\delta_{t+2}^V$，以此类推，这些都是我们上一节已经证明过的。
+
+第二行到第三行，我们换了一种「收集」的方式来看这个和式：不再按 $k$（也就是按每个 $\adv_t^{(k)}$ 整体）去看，而是按「这一项属于哪一个 $\delta^V$」去看。我们发现，$\delta_t^V$ 在 $\adv_t^{(1)},\adv_t^{(2)},\adv_t^{(3)},\dots$ 里全都出现过，它前面挂的系数依次是 $1,\lambda,\lambda^2,\dots$，加起来就是 $1+\lambda+\lambda^2+\cdots$；而 $\delta_{t+1}^V$ 只在 $\adv_t^{(2)},\adv_t^{(3)},\dots$ 里出现（因为 $\adv_t^{(1)}$ 只到 $\delta_t^V$ 为止），系数依次是 $\gamma\lambda,\gamma\lambda^2,\dots$，也就是 $\gamma$ 倍的 $(\lambda+\lambda^2+\cdots)$；$\delta_{t+2}^V$ 同理，只从 $\adv_t^{(3)}$ 开始出现，系数是 $\gamma^2$ 倍的 $(\lambda^2+\lambda^3+\cdots)$。
+
+第三行到第四行，我们用等比级数求和公式，把每一组系数都化成 $\dfrac{1}{1-\lambda}$ 乘一个首项：$1+\lambda+\lambda^2+\cdots=\dfrac{1}{1-\lambda}$；$\lambda+\lambda^2+\cdots=\lambda\cdot\dfrac{1}{1-\lambda}$；$\lambda^2+\lambda^3+\cdots=\lambda^2\cdot\dfrac{1}{1-\lambda}$。代进去，$\delta_t^V$ 的系数是 $\dfrac{1}{1-\lambda}$，$\delta_{t+1}^V$ 的系数是 $\gamma\lambda\cdot\dfrac{1}{1-\lambda}$，$\delta_{t+2}^V$ 的系数是 $\gamma^2\lambda^2\cdot\dfrac{1}{1-\lambda}$，一路是这样的规律。
+
+最后一步，我们发现括号外面那个 $(1-\lambda)$，正好可以和括号里每一项都带着的 $\dfrac{1}{1-\lambda}$ 相互抵消。乘进去之后，我们就得到了这一节最重要的结果：
+
+\begin{tcolorbox}[colback=gray!8,colframe=gray!55,arc=2pt,boxrule=0.6pt,title=\textbf{广义优势估计 GAE}]
+\[
+\adv_t^{\mathrm{GAE}(\gamma,\lambda)}=\sum_{l=0}^{\infty}(\gamma\lambda)^{l}\,\delta_{t+l}^V.
+\]
+把每一步的 TD error $\delta_{t+l}^V$，按 $(\gamma\lambda)^l$ 这个指数衰减的权重加权求和，就是 GAE。
+\end{tcolorbox}
+
+这就是指数加权平均最终化简出来的样子。原本我们要面对无穷多个不同阶数的估计器、再对它们做加权平均，现在浓缩成了一个单一的求和：把每一步的 TD error $\delta_{t+l}^V$，按 $(\gamma\lambda)^l$ 这个指数衰减权重加权求和，就是 $\mathrm{GAE}(\gamma,\lambda)$。这个式子形式异常简洁，它既是 GAE 的定义，也是后面写代码时唯一需要出发的地方。
+
+\subsection{两个极端：$\mathrm{GAE}(\gamma,0)$ 与 $\mathrm{GAE}(\gamma,1)$}
+
+我们看一下 $\lambda$ 取两个端点值时，GAE 分别会退化成什么。
+
+当 $\lambda=0$ 时，记作 $\mathrm{GAE}(\gamma,0)$。把 $\lambda=0$ 代进 $\sum_l(\gamma\lambda)^l\delta_{t+l}^V$，除了 $l=0$ 那一项，其余各项的 $(\gamma\lambda)^l$ 全部变成 0，只剩下
+\[
+\mathrm{GAE}(\gamma,0)=\delta_t^V.
+\]
+这正是我们最开始定义的单步 TD error，GAE 在这个端点上退化成了经典的 Actor-Critic 算法——也就是我们在《Actor-Critic》那节课里讲过的那个基于单步 TD 残差的优势估计。它只依赖一步真实奖励，偏差高、方差低。
+
+那如果是 $\mathrm{GAE}(\gamma,1)$ 呢？这时 $\lambda=1$，$(\gamma\lambda)^l=\gamma^l$，求和退回到
+\[
+\mathrm{GAE}(\gamma,1)=\sum_{l=0}^{\infty}\gamma^l\delta_{t+l}^V,
+\]
+也就是完整的折扣回报减去基线——这正是蒙特卡洛统计。GAE 在这个端点上退化成了带基线（baseline）的 REINFORCE 算法，偏差低、方差高。
+
+所以你看，$\lambda$ 这个参数就像一个旋钮：把它从 0 拧到 1，估计器就从「单步 TD、高偏差低方差」这一端，平滑地滑动到「蒙特卡洛、低偏差高方差」那一端。GAE 的精髓，就是我们不必卡在两个端点上，而是可以取一个中间的 $\lambda$（实践中常取 0.95 左右），在偏差和方差之间找一个合适的折中。换个角度理解：$\lambda$ 控制的是「我愿意相信多远的真实奖励、又从多远开始改用价值函数来自举」。$\lambda$ 越小，权重 $(\gamma\lambda)^l$ 衰减得越快，估计器就越偏向近处几步的真实奖励、很快就把剩下的交给 $V$ 兜底，于是偏差大但稳定；$\lambda$ 越大，权重衰减得越慢，估计器就越愿意把后面更多步的真实奖励也纳进来，于是更接近真值，但抖动也更大。我们既不想要纯单步那种「看得太短、被价值函数的偏差带偏」，也不想要纯蒙特卡洛那种「看到底、却抖得厉害」，所以取一个中间的 $\lambda$，把两边的好处折中一下——这就是 GAE 想做的事情。
+
+\subsection{再看 $\gamma$：它在论文里被当作方差缩减参数}
+
+讲完了 $\lambda$，我们再回头看看这个 $\gamma$。这个 $\gamma$ 在 GAE 的论文里，表述方式和我们通常理解的「折扣因子」其实不太一样，值得单独说一说。
+
+我们知道，在蒙特卡洛那个式子里，$\gamma$ 是以类似折扣因子的方式承载每一步的奖励：$r_t+\gamma r_{t+1}+\gamma^2 r_{t+2}+\cdots-V(s_t)$。自然会有一个问题：这个 $\gamma$ 到底是不是我们平时说的那个折扣因子？我们来看看论文原文是怎么设定的。
+
+论文考虑的是一个 undiscounted, episodic formulation——一个无折扣的、按回合（episode）划分的策略优化问题。所谓 episodic，就是以回合为单位：比如规定每回合的长度是若干个时间步，只在这个范围内采样，超出这个长度就不再往下采了。论文里的设定是：初始状态 $s_1$ 从 $\rho_1$ 采样，轨迹 $(s_1,a_1,s_2,a_2,\dots,s_T,a_T)$ 依策略 $a_t\sim\pi(a_t\mid s_t)$ 采样动作、依动态 $s_{t+1}\sim P(s_{t+1}\mid s_t,a_t)$ 采样状态而生成，每一步产生一个代价 $c_t=c(s_t,a_t,s_{t+1})$。
+
+它说自己是「无折扣的」，这听上去有点奇怪——我们明明还要用到 $\gamma$，怎么会无折扣？关键在优化目标本身：论文的目标是最小化 $\sum_{t=1}^{T}c_t$，直接把 $c_1$ 到 $c_T$（$T$ 是回合长度）加起来，没有在任何一项前面乘 $\gamma$ 的幂次。所以这个问题本身的定义里，是不含折扣因子的，是无折扣地直接相加。
+
+那 $\gamma$ 是从哪里来的？论文交代得很清楚：引入 $\gamma$ 的目的是\textbf{减小方差}，具体做法是对那些延迟很久才发生的代价做降权（downweight），用引入偏差的方式换取方差的下降。所以论文把 $\gamma$ 称为一个「方差缩减参数」（variance reduction parameter），而不是折扣 MDP 里的那个折扣因子——论文原文还特别强调，这个参数虽然和折扣 MDP 里用的折扣因子有关系，但应当被当作一个方差缩减参数来看待。引入 $\gamma$ 之后，折扣后的价值函数被重新定义为
+\[
+V^{\pi,\gamma}(s_t):=\E_{\substack{s_{t+1:T},\\ a_{t:T}}}\Big[\sum_{l=0}^{\infty}\gamma^{l}c_{t+l}\Big],\qquad
+Q^{\pi,\gamma}(s_t,a_t):=\E_{\substack{s_{t+1:T},\\ a_{t+1:T}}}\Big[\sum_{l=0}^{\infty}\gamma^{l}c_{t+l}\Big],
+\]
+\[
+A^{\pi,\gamma}(s_t,a_t):=Q^{\pi,\gamma}(s_t,a_t)-V^{\pi,\gamma}(s_t).
+\]
+
+这一段该怎么理解？我们本来的优化目标——无折扣的成本总和——是无偏的，因为没有任何折扣，但它的方差很高。偏差和方差此消彼长，我们既然想压低方差，就必须主动引入一些偏差。$\gamma$ 正是被设计出来干这件事的工具：把优化目标从 $c_t$ 的直接求和，改成 $\gamma^l c_{t+l}$ 的加权求和，这本身就引入了偏差，但换来的是方差的下降。所以这里的 $\gamma$ 并不是问题定义本身自带的折扣因子，而是我们为了解决问题、主动加进来的一个工程手段。
+
+我们可以把这件事总结成一句话：\textbf{我们是用一个有偏差、但低方差的梯度估计器，去优化一个无偏差的目标函数。}这就是论文里关于 $\gamma$ 这个参数的完整交代。
+
+\subsection{GAE 的代码实现：核心递推式}
+
+讲完了两个参数的含义，我们把目光转向怎么在代码里把 GAE 算出来。先把两个核心公式摆在一起。第一个是 TD error：
+\[
+\delta_t^V=r_t+\gamma V(s_{t+1})-V(s_t).
+\]
+第二个是 $\adv_t$ 本身，它是这些 $\delta$ 的加权求和：
+\[
+\adv_t=\sum_{l=0}^{\infty}(\gamma\lambda)^{l}\,\delta_{t+l}^V.
+\]
+
+如果我们对每一个 $t$ 都老老实实按这个无穷求和去算，效率会很差——每算一个 $\adv_t$ 都要往后展开一长串 $\delta$。我们要把它改写成一个递推式，让每一步只做常数次运算。
+
+我们先把 $\adv_t$ 的求和写开：
+\[
+\adv_t=\delta_t+\gamma\lambda\,\delta_{t+1}+(\gamma\lambda)^2\,\delta_{t+2}+\cdots
+\]
+再把 $\adv_{t+1}$ 也写开：
+\[
+\adv_{t+1}=\delta_{t+1}+\gamma\lambda\,\delta_{t+2}+(\gamma\lambda)^2\,\delta_{t+3}+\cdots
+\]
+现在我们对 $\adv_{t+1}$ 这个式子两边同时乘上 $\gamma\lambda$，看看右边会变成什么：$\gamma\lambda\cdot\delta_{t+1}$，正好和 $\adv_t$ 展开式里的第二项一样；$\gamma\lambda\cdot\gamma\lambda\,\delta_{t+2}=(\gamma\lambda)^2\delta_{t+2}$，正好和 $\adv_t$ 展开式里的第三项一样；以此类推，$\gamma\lambda\,\adv_{t+1}$ 里的每一项，都恰好对应 $\adv_t$ 展开式里、从第二项开始的那一部分。于是我们只需要再把 $\adv_t$ 展开式里剩下的第一项 $\delta_t$ 补上，就能拼出完整的 $\adv_t$：
+\[
+\adv_t=\delta_t+\gamma\lambda\,\adv_{t+1}.
+\]
+这就是我们要的递推式。它告诉我们，$\adv_t$ 只依赖两样东西：当前这一步的 TD error $\delta_t$，和下一步的优势估计 $\adv_{t+1}$。要用这个递推，我们必须先知道 $\adv_{t+1}$，才能求出 $\adv_t$，所以整个计算是\textbf{从后往前}倒着做的——这也是为什么代码里那个循环要写成倒序。
+
+\subsection{代码逐行解读}
+
+我们来看具体的实现。这段代码来自 labml 的 annotated deep learning paper implementations，路径是 \texttt{labml\_nn/rl/ppo/gae.py}。
+
+\begin{lstlisting}[language=Python]
+import numpy as np
+
+class GAE:
+    def __init__(self, n_workers: int, worker_steps: int,
+                 gamma: float, lambda_: float):
+        self.lambda_ = lambda_
+        self.gamma = gamma
+        self.worker_steps = worker_steps
+        self.n_workers = n_workers
+
+    def __call__(self, done: np.ndarray, rewards: np.ndarray,
+                 values: np.ndarray) -> np.ndarray:
+        advantages = np.zeros((self.n_workers, self.worker_steps),
+                              dtype=np.float32)
+        last_advantage = 0
+        last_value = values[:, -1]
+        for t in reversed(range(self.worker_steps)):
+            mask = 1.0 - done[:, t]
+            last_value = last_value * mask
+            last_advantage = last_advantage * mask
+            delta = rewards[:, t] + self.gamma * last_value - values[:, t]
+            last_advantage = delta + self.gamma * self.lambda_ * last_advantage
+            advantages[:, t] = last_advantage
+            last_value = values[:, t]
+        return advantages
+\end{lstlisting}
+
+我们逐行过一遍。
+
+初始化部分：\texttt{n\_workers} 是并行采样的环境个数——我们同时跑多个独立的环境，每个环境各自产生一条轨迹的数据，之后对每个环境分别独立地做优势估计；\texttt{worker\_steps} 就是我们前面说的回合长度，也就是论文里的大 $T$，只采样这么长的时间步；\texttt{gamma} 和 \texttt{lambda\_} 就是我们前面讲的两个参数 $\gamma,\lambda$。
+
+再看 \texttt{last\_advantage} 和 \texttt{last\_value} 这两个初始化。\texttt{last\_advantage} 初始化为 0，对应论文里的一条规定：当 $t>T$ 时，代价 $c_t$ 和价值 $V(s_t)$ 都视为 0——既然越界之后什么贡献都没有，那么在还没开始倒推之前，把它初始化为 0 正合适。\texttt{last\_value} 初始化为 \texttt{values[:, -1]}，也就是最后一列的价值估计。
+
+然后是 mask 这一步。\texttt{done} 是一个只含 0、1 的矩阵：某个位置是 1，表示轨迹在这里结束了；是 0，表示轨迹还没结束，但接下来还要走多少步我们并不知道。\texttt{mask = 1.0 - done}：如果 \texttt{done} 为 1，\texttt{mask} 就是 $1-1=0$，紧接着的 \texttt{last\_value} 和 \texttt{last\_advantage} 都会被这个 0 乘掉，直接清零——这正好对应「回合结束后，越界的价值和优势都是 0」这条规定，也阻断了跨回合的自举，不会让下一回合的信息错误地渗透进这一回合。如果 \texttt{done} 为 0，\texttt{mask} 就是 1，后面照常进行，不做任何屏蔽。
+
+\texttt{delta} 这一行，算的就是 $\delta_t^V=r_t+\gamma V(s_{t+1})-V(s_t)$：\texttt{values} 矩阵的第 $t$ 列就是 $V(s_t)$，而经过 mask 处理的 \texttt{last\_value} 扮演的正是 $V(s_{t+1})$。接着 \texttt{last\_advantage} 这一行，算的就是我们刚推出来的递推式 $\adv_t=\delta_t+\gamma\lambda\,\adv_{t+1}$——因为要先有 $\adv_{t+1}$ 才能求 $\adv_t$，所以整个循环用 \texttt{reversed(range(...))}，从最后一个时间步往前倒着走。每算出一个 \texttt{last\_advantage}，就写进 \texttt{advantages[:, t]}；然后把 \texttt{last\_value} 更新成 \texttt{values[:, t]}，留给前一个时间步在下一轮循环里当 $V(s_{t+1})$ 用。
+
+\subsection{一个具体的小例子}
+
+我们跑一个具体的小例子，把这个函数每一步在做什么完整地过一遍。这里先重新贴一下论文那句规定：当 $t>T$ 时，代价 $c_t$ 和价值 $V(s_t)$ 都是 0；论文原句是：尽管我们用长度为 $T$ 的回合，但为了记号方便、避免边界项，常把求和写到无穷，并约定当 $t>T$ 时 $c_t=V(s_t)=0$。
+
+我们取一组简单的参数：\texttt{n\_workers = 2}，也就是两个独立的环境；\texttt{worker\_steps = 3}，回合长度 $T=3$；$\gamma=0.9$，$\lambda=0.8$。
+
+输入的 \texttt{done} 矩阵是
+\[
+\texttt{done}=\begin{bmatrix}0 & 0 & 1\\ 0 & 0 & 0\end{bmatrix}.
+\]
+每一行对应一个环境。第一行 \texttt{0 0 1}：$t=0,1$ 时没有结束，$t=2$ 时结束了——这个环境的轨迹恰好在 $t=2$ 处走完。第二行 \texttt{0 0 0}：三个时间步都没有结束，这条轨迹在我们采样的这个窗口里还没走完，它到底会在第几步真正结束，我们不知道，也不需要知道——我们只采样 $T=3$ 这一段。
+
+\texttt{rewards} 和 \texttt{values} 是这次采样实际得到的数值：
+\[
+\texttt{rewards}=\begin{bmatrix}1 & 2 & 3\\ 0.5 & 1.5 & 2.5\end{bmatrix},\qquad
+\texttt{values}=\begin{bmatrix}0.1 & 0.2 & 0.3 & 0\\ 0.1 & 0.2 & 0.3 & 0\end{bmatrix}.
+\]
+\texttt{rewards} 的每一列，是在对应时间步执行动作、转移到下一状态后拿到的即时奖励；\texttt{values} 是对各个 $s_t$ 的状态价值估计，注意它比 \texttt{rewards} 多一列，最后一列固定为 0——对应我们前面说的「越界后价值为 0」。初始化时，\texttt{last\_value = values[:, -1] = [0, 0]}，\texttt{last\_advantage = 0}。
+
+\paragraph{时间步 $t=2$。}\texttt{done[:, 2] = [1, 0]}，\texttt{mask = [0, 1]}。应用 mask 之前，\texttt{last\_value = [0, 0]}，\texttt{last\_advantage = 0}；应用之后，\texttt{last\_value = [0, 0]}，\texttt{last\_advantage = [0, 0]}——第一行本来就是 0，mask 清不清都一样，第二行也照常保留（mask 为 1）。取 \texttt{rewards[:, 2] = [3, 2.5]}，\texttt{values[:, 2] = [0.3, 0.3]}：
+\[
+\texttt{delta}=[3,2.5]+0.9\cdot[0,0]-[0.3,0.3]=[2.7,\,2.2].
+\]
+\[
+\texttt{new last\_advantage}=[2.7,2.2]+0.72\cdot[0,0]=[2.7,\,2.2].
+\]
+于是 \texttt{advantages[:, 2] = [2.7, 2.2]}，更新 \texttt{last\_value = values[:, 2] = [0.3, 0.3]}。
+
+\paragraph{时间步 $t=1$。}\texttt{done[:, 1] = [0, 0]}，\texttt{mask = [1, 1]}，不做任何屏蔽：\texttt{last\_value = [0.3, 0.3]}，\texttt{last\_advantage = [2.7, 2.2]}。取 \texttt{rewards[:, 1] = [2, 1.5]}，\texttt{values[:, 1] = [0.2, 0.2]}：
+\[
+\texttt{delta}=[2,1.5]+0.9\cdot[0.3,0.3]-[0.2,0.2]=[2.07,\,1.57].
+\]
+\[
+\texttt{new last\_advantage}=[2.07,1.57]+0.72\cdot[2.7,2.2]=[4.014,\,3.154].
+\]
+于是 \texttt{advantages[:, 1] = [4.014, 3.154]}，更新 \texttt{last\_value = values[:, 1] = [0.2, 0.2]}。
+
+\paragraph{时间步 $t=0$。}\texttt{done[:, 0] = [0, 0]}，\texttt{mask = [1, 1]}。取 \texttt{rewards[:, 0] = [1, 0.5]}，\texttt{values[:, 0] = [0.1, 0.1]}：
+\[
+\texttt{delta}=[1,0.5]+0.9\cdot[0.2,0.2]-[0.1,0.1]=[1.08,\,0.58].
+\]
+\[
+\texttt{new last\_advantage}=[1.08,0.58]+0.72\cdot[4.014,3.154]=[3.97008,\,2.85088].
+\]
+于是 \texttt{advantages[:, 0] = [3.97008, 2.85088]}。
+
+三步倒推完成，最终的优势矩阵是
+\[
+\texttt{advantages}=\begin{bmatrix}3.97008 & 4.014 & 2.7\\ 2.85088 & 3.154 & 2.2\end{bmatrix}.
+\]
+
+我们回头看一下这个结果说明了什么。第一行这个环境，它的 \texttt{done} 是 \texttt{0 0 1}，轨迹恰好在 $t=2$ 处结束，而我们采样的窗口也刚好覆盖到这个结束点——这意味着对这一行来说，GAE 拿到的其实就是一整条完整的轨迹，它退化成了蒙特卡洛统计。而第二行，在 $t=2$ 时轨迹并没有结束，我们只是采到了 \texttt{worker\_steps} 规定的截断处就停下——这是一个典型的、真正介于单步 TD 和蒙特卡洛之间的 GAE 估计。这也正是 GAE 的态度：不管你的轨迹实际有多长，我只用规定长度的这一段窗口去估计；如果窗口恰好和轨迹终点重合，那自然就是蒙特卡洛；否则，就是一个用价值函数在窗口末尾做了自举的、更一般的估计。
+
+我们把从优势函数到这个代码算例的整条主线，快速地串一遍：从 $A(s_t,a_t)=Q_\pi(s_t,a_t)-V_\pi(s_t)$ 出发，借助两个贝尔曼方程，写出了一步、两步、一直到无穷步的优势估计器；看清楚了单步是「高偏差低方差」、无穷步（蒙特卡洛）是「低偏差高方差」这两个极端；然后用 TD error $\delta_t^V$ 配合望远镜求和，把 $k$ 步估计器统一写成 $\sum_l\gamma^l\delta_{t+l}^V$；借几何分布的形状对这些估计器做指数加权平均，化简出了 $\adv_t^{\mathrm{GAE}(\gamma,\lambda)}=\sum_l(\gamma\lambda)^l\delta_{t+l}^V$ 这个异常简洁的结果；接着看了 $\lambda$ 这个旋钮的两个端点、以及论文里把 $\gamma$ 当作方差缩减参数的特殊视角；最后把求和式改写成从后往前的递推 $\adv_t=\delta_t+\gamma\lambda\,\adv_{t+1}$，配合代码和一个 $2\times 3$ 的小例子，把每一步的 mask、delta、advantage 完整算了一遍。
+
+这节课就讲到这里。我们从优势函数的定义出发，用贝尔曼方程写出了一步、两步、一直到无穷步的优势估计器，看清楚了单步是高偏差低方差、蒙特卡洛是低偏差高方差这两个极端；然后借助 TD error 和望远镜求和，把它们统一成了 $\sum_l(\gamma\lambda)^l\delta_{t+l}^V$ 这样一个异常简洁的指数加权平均，也就是 GAE；最后把公式改写成一个从后往前的递推，配合代码和一个具体的小例子过了一遍。有了 GAE，PPO 目标函数里的 $\adv_t$、以及价值函数损失项里的目标值，就都有着落了。下节课我们把 PPO 这几节课讲的东西——裁剪目标函数、价值损失项、熵正则项、GAE——全部装到一份真实的工程代码里，看看 Stable-Baselines3 是怎么实现 PPO 的。
+
+
+
+\clearpage
+
+\section{PPO 的完整实现：Stable-Baselines3 的算法流程}
+
+大家好，我是王树森。前面几节课我们把 PPO 的数学讲完了：裁剪代理目标函数、广义优势估计。这节课我们换一个角度，把 PPO 完整地实现一遍，顺便把前面留下的两个尾巴补上——完整目标函数里的价值损失项和熵正则项。我们参照的是 Stable-Baselines3（一套很受欢迎的 PyTorch 强化学习实现）背后的算法逻辑，但我不会照抄它的源代码——我们把每一块实现，都改写成跟前面几节课一致的、数学化的伪代码和表格，把公式和算法步骤一一对应起来。
+
+这节课我们按照下面这个顺序来讲：
+
+\begin{tcolorbox}[colback=gray!4,colframe=black!55,title=\textbf{本节路线图}]
+\begin{enumerate}[leftmargin=1.6em,itemsep=3pt]
+  \item 完整目标函数的另外两项：价值损失项 $L_t^{VF}(\bth)$、熵项 $S[\pi(\cdot\mid s_t;\bth)]$；
+  \item RolloutBuffer 与 ReplayBuffer 的区别；
+  \item GAE 的另一种实现（用两个矩阵处理 episode 边界）；
+  \item PPO 的训练流程：学习率与裁剪范围的衰减、多轮训练、优势归一化、重要性权重、clipped surrogate loss、价值函数裁剪、KL 散度早停。
+\end{enumerate}
+\end{tcolorbox}
+
+我们参照的实现来自 Stable-Baselines3（GitHub：\texttt{DLR-RM/stable-baselines3}），核心逻辑集中在 \texttt{buffers.py}、\texttt{on\_policy\_algorithm.py}、\texttt{ppo.py} 这几个文件里，但下面我们都会把它们改写成算法框和表格来讲。
+
+\subsection{完整目标函数：价值损失项与熵项}
+
+我们之前推出来的裁剪代理目标函数 $L^{CLIP}(\bth)$ 只是 PPO 完整目标函数里的一部分。PPO 论文里给出的完整目标函数是这样的：
+
+\begin{tcolorbox}[colback=gray!8,colframe=gray!55,arc=2pt,boxrule=0.6pt]
+\[
+L_t^{CLIP+VF+S}(\bth) \;=\; \E_t\Big[\,L_t^{CLIP}(\bth) \;-\; c_1\, L_t^{VF}(\bth) \;+\; c_2\, S[\pi(\cdot\mid s_t;\bth)]\,\Big].
+\]
+\end{tcolorbox}
+
+这里我要提醒你注意一下三项前面的符号：$L_t^{CLIP}(\bth)$ 前面是正号，因为我们要最大化它；$L_t^{VF}(\bth)$ 前面带的是\textbf{负号}，因为它是一个损失，我们要最小化它；$S[\pi(\cdot\mid s_t;\bth)]$ 前面是\textbf{正号}，因为熵越大说明策略越随机、探索性越强，我们是希望鼓励它变大的。$c_1,c_2$ 是两个超参数系数，用来平衡这三项各自的重要程度。
+
+\subsubsection{价值损失项如何使价值网络的估计更准确}
+
+价值损失项的定义是价值网络输出和一个目标值之间的均方误差：
+\[
+L_t^{VF}(\bth) = \big(V_{\mathrm{pred}}(s_t) - V_t^{target}\big)^2.
+\]
+
+这里 $V_{\mathrm{pred}}(s_t)$ 就是价值网络 $v(s_t;\mathbf w)$ 当前的输出，而目标值是这样得到的：
+\[
+V_t^{target} = \adv_t + v(s_t;\mathbf w_{\mathrm{old}}),
+\]
+也就是 GAE 算出来的优势估计 $\adv_t$，加上采集数据那一刻、旧价值网络给出的输出 $v(s_t;\mathbf w_{\mathrm{old}})$。两者加起来，就是我们在上一节课里反复讲过的"优势加基线"，本质上就是对回报的一个估计。
+
+这里有一个地方需要你稍微留意一下：PPO 是先用旧策略 $\pi(a\mid s;\tol)$ 采集一整批数据，$V_t^{target}$ 就是拿这批旧数据、用旧价值网络算出来、然后\textbf{固定不变}的一个数。而训练的时候，我们是拿当前（已经被更新过若干步的）价值网络重新对 $s_t$ 打分，得到 $V_{\mathrm{pred}}(s_t)$，让这个新的输出去逼近这个固定住的目标 $V_t^{target}$。这跟我们前面讲 TD 目标时的做法是一脉相承的：目标值先算出来当常数看待，只对预测值反传梯度。
+
+\subsubsection{熵项如何鼓励探索}
+
+熵项 $S[\pi(\cdot\mid s_t;\bth)]$ 衡量的是策略分布 $\pi(\cdot\mid s_t;\bth)$ 的不确定性。这里分两种情况讲：连续动作空间和离散动作空间。
+
+\paragraph{连续动作空间。} 在连续动作空间里，动作是从一个一维高斯分布 $\mathcal N(\mu,\sigma^2)$ 里采样出来的，其中均值 $\mu$ 是策略网络的输出。那标准差 $\sigma$ 从哪来？做法是把对数标准差也做成一个可训练的量，跟策略网络的其他参数一起、用随机梯度下降更新：
+\[
+\ln\sigma \;\leftarrow\; \mathbf 0 \in \mathbb R^{\dim(a)}\ (\text{初始化}),\qquad \sigma = e^{\ln\sigma}\ (\text{随训练更新}).
+\]
+这里你可能会问：为什么不直接把 $\sigma$ 本身设成可训练参数，而要绕一圈去训练 $\ln\sigma$？原因很简单：$\sigma$ 是标准差，必须恒为正数，但一个不加约束的参数在梯度下降的过程中什么值都可能取到，包括负数。而 $\sigma=e^{\ln\sigma}$，不管 $\ln\sigma$ 取什么实数值，指数函数的输出永远是正的。这是一个很常见的参数化技巧：把一个有正性约束的量，写成另一个无约束量的指数。
+
+\paragraph{离散动作空间。} 在离散动作空间里，熵就是我们通常意义下信息论里的熵，是策略分布不确定性的直接度量：分布越接近均匀分布，熵越大，说明策略在各个动作上摇摆不定、探索性越强；分布越尖锐（集中在某一两个动作上），熵越小，说明策略越倾向于利用（exploitation）已经学到的经验。
+
+熵项前面之所以带一个正号、系数是 $+c_2$，就是要\textbf{鼓励}熵变大——换句话说，鼓励策略"不要太快地变得确定"，给探索留出空间，避免过早收敛到一个局部次优的确定性策略。
+
+\subsection{PPO 在训练前做的事情：RolloutBuffer}
+
+在真正训练之前，PPO 要先跟环境交互、采集数据。实现上支持多个环境并行采样：同时开多个环境副本，每一步都在这些环境里各走一步，一共采样 \texttt{buffer\_size} 步（这个值就等于我们熟悉的超参数 \texttt{n\_steps}），把这些数据存进一个叫 RolloutBuffer 的容器里。
+
+采样完成之后，紧接着会调用 GAE，把 advantages 和 returns 算出来（还记得吧，$\text{returns} = \text{advantages} + \text{values}$，这个我们在上一小节已经见过了）。
+
+\subsubsection{RolloutBuffer 详解，及其与 ReplayBuffer 的对比}
+
+这里我要跟你区分两个很容易搞混的概念：RolloutBuffer 和 ReplayBuffer。这两个数据结构，一个是给 on-policy 算法（比如 PPO）用的，一个是给 off-policy 算法（比如 DQN）用的，行为上有本质区别。我把两者的做法列在一张表里，逐行对比：
+
+\begin{center}
+\renewcommand{\arraystretch}{1.4}
+\begin{tabular}{p{2.6cm}|p{5.5cm}|p{5.5cm}}
+\hline
+ & \textbf{RolloutBuffer（on-policy，如 PPO）} & \textbf{ReplayBuffer（off-policy，如 DQN）}\\
+\hline
+写入一条新数据 & 指针 $\mathrm{pos}\leftarrow\mathrm{pos}+1$；当 $\mathrm{pos}=$ buffer\_size 时，把整批标记为"已满"（$\mathrm{full}\leftarrow\mathrm{True}$），指针不再归零 & 指针 $\mathrm{pos}\leftarrow\mathrm{pos}+1$；当 $\mathrm{pos}=$ buffer\_size 时，同样标记"已满"，但\textbf{额外}把指针归零（$\mathrm{pos}\leftarrow 0$），下一次写入从头覆盖\\
+\hline
+取数据的方式 & 必须等整批"已满"才允许取；一次性交出\emph{全部}数据 & 只要 $\mathrm{pos}>0$ 就能取；在已写入的范围（满了就是全部 buffer\_size，没满就是 $[0,\mathrm{pos})$）里\emph{随机}抽一个 mini-batch\\
+\hline
+用完之后 & 整批清空重置：各存储数组清零、指针归零、$\mathrm{full}$ 复位为 False，等待下一批全新数据 & 不清空；训练一直持续，新数据不断把最旧的数据循环覆盖掉\\
+\hline
+背后的道理 & 一批数据只对应一个旧策略 $\pi(\cdot\mid s;\tol)$，策略一变这批数据就过时了，只能用一次就丢 & 只要环境的转移规律不变，哪个旧策略产生的经验都能反复复用\\
+\hline
+\end{tabular}
+\end{center}
+
+你对比一下这张表里"写入新数据"这一行：两边前两步完全一样，区别就在于满了之后，RolloutBuffer 的指针停在 buffer\_size 不动，而 ReplayBuffer 多做了一步、把指针归零。就是这一个"指针要不要归零"的差别，划开了 on-policy 和 off-policy 两种数据管理方式。
+
+再看"用完之后"这一行：RolloutBuffer 之所以要整批清空，是因为 PPO 是 on-policy 算法——数据是用某一版策略 $\pi(a\mid s;\tol)$ 采出来的，训练几轮之后策略就变了，这批旧数据原则上就不能再代表当前策略的行为分布，所以用完必须清空、重新采集下一批；ReplayBuffer 服务的是 off-policy 算法，只要过去某一步的经验 $(s,a,r,s')$ 依然符合环境本身的转移规律，不管是哪一版策略产生的，都可以拿来反复训练，所以它选择循环覆盖，而不是清空。
+
+我们再看一下 RolloutBuffer 具体存了哪些字段，这样你就知道 PPO 每一步交互到底记录了些什么：
+
+\begin{center}
+\renewcommand{\arraystretch}{1.3}
+\begin{tabular}{l|l|l}
+\hline
+\textbf{字段} & \textbf{形状} & \textbf{含义}\\
+\hline
+observations & (buffer\_size, n\_envs, *obs\_shape) & 观测 $s_t$\\
+actions & (buffer\_size, n\_envs, action\_dim) & 动作 $a_t$\\
+rewards & (buffer\_size, n\_envs) & 即时奖励 $r_t$\\
+returns & (buffer\_size, n\_envs) & GAE 算出的回报，$\adv_t+v(s_t;\mathbf w_{\mathrm{old}})$\\
+episode\_starts & (buffer\_size, n\_envs) & 该步是否为新回合的起点\\
+values & (buffer\_size, n\_envs) & 旧价值网络的输出 $v(s_t;\mathbf w_{\mathrm{old}})$\\
+log\_probs & (buffer\_size, n\_envs) & 旧策略的对数概率 $\ln\pi(a_t\mid s_t;\tol)$\\
+advantages & (buffer\_size, n\_envs) & GAE 优势估计 $\adv_t$\\
+\hline
+\end{tabular}
+\end{center}
+
+注意这些字段的形状都带着两个维度：第一维是时间步，第二维是并行环境的编号，因为实现上允许同时开多个环境采样。表里这些字段你应该都很熟悉了——观测、动作、奖励都是直接从环境里采到的；returns 和 advantages 是我们上一节课讲的 GAE 算出来的；values 和 log\_probs 是旧价值网络、旧策略在采集那一刻给出的输出；episode\_starts 就是我们马上要讲的、用来标记新回合起点的量。
+
+\subsection{GAE 的另一种实现：两个矩阵处理 episode 边界}
+
+上一节课我们看过 GAE 的一版实现，倒序递推、维护一个"上一步的优势"。这里的核心思想完全一样，但是多用了一个矩阵，处理起来更精细一点。我把整个递推过程写成一个算法框：
+
+\begin{tcolorbox}[colback=gray!4,colframe=black!55,title=\textbf{GAE 递推（对 step 从 buffer\_size$-1$ 倒序到 $0$ 重复）}]
+\begin{enumerate}[leftmargin=2.2em,itemsep=4pt]
+  \item 若 $\mathrm{step}=\text{buffer\_size}-1$（也就是这一批数据的最后一步）：\\
+  令 $\mathrm{next\_non\_terminal}=1-\mathrm{dones}$，$\mathrm{next\_value}=\mathrm{last\_value}$（外部传入的、对 buffer 之外那个状态的价值估计）；
+  \item 否则（buffer 内部的其他步）：\\
+  令 $\mathrm{next\_non\_terminal}=1-\mathrm{episode\_starts}[\mathrm{step}+1]$，$\mathrm{next\_value}=v(s_{\mathrm{step}+1})$；
+  \item 计算 TD 误差：
+  \[
+  \delta_{\mathrm{step}} = r_{\mathrm{step}} + \gamma\cdot\mathrm{next\_value}\cdot\mathrm{next\_non\_terminal} - v(s_{\mathrm{step}});
+  \]
+  \item 递推优势：
+  \[
+  \adv_{\mathrm{step}} = \delta_{\mathrm{step}} + \gamma\lambda\cdot\mathrm{next\_non\_terminal}\cdot \adv_{\mathrm{step}+1};
+  \]
+  \item 记下 $\adv_{\mathrm{step}}$，供上一步（$\mathrm{step}-1$）的递推使用。
+\end{enumerate}
+最后：$\text{returns} = \text{advantages} + \text{values}$。
+\end{tcolorbox}
+
+这个递推跟上一节讲的 GAE 公式是完全对应的：$\delta_{\mathrm{step}}$ 就是 TD 误差 $\delta_t^V$，$\adv_{\mathrm{step}}$ 就是我们倒序累积出来的优势，用 $\gamma\lambda$ 做折扣往前传，倒序进行（从最后一步往前推）这一点跟上一节讲的一样。但这里出现了两个不同的量，你要把它们的分工搞清楚：$\mathrm{dones}$ 和 $\mathrm{episode\_starts}$。
+
+\begin{tcolorbox}[colback=gray!8,colframe=gray!55,arc=2pt,boxrule=0.6pt]
+\textbf{dones} 只在"最后一步"这一个特殊位置起作用，也就是整批数据的最后一步。它回答的问题是：这一批数据采集结束的时候，环境是不是恰好也结束了（回合终止）？如果是，就不需要用下一状态的价值去 bootstrap；如果不是（采集只是因为凑够了步数而中断，环境本身还没结束），就要用外部传入的 $\mathrm{last\_value}$ 去接续。
+
+\textbf{episode\_starts} 则是在这批数据\textbf{内部}逐步使用的，它标记的是：这一步是不是某个新回合的开始。如果第 $\mathrm{step}+1$ 步是新回合的起点，那说明第 $\mathrm{step}$ 步就是上一个回合的终止状态，这时候 $\mathrm{next\_non\_terminal}$ 应该是 $0$，优势的递推不能跨过这个回合边界往前传——不然就会把两个不相关的回合的价值信息混到一起。
+\end{tcolorbox}
+
+我们举一个具体的小例子，假设一批数据里有 $3$ 个时间步、$2$ 个并行环境：
+\[
+\mathrm{dones}=\begin{bmatrix}0&0\end{bmatrix}\Big|_{t=2},\qquad
+\mathrm{episode\_starts}=\begin{bmatrix}1&1\\0&0\\1&0\end{bmatrix}\Big|_{t=0,1,2}.
+\]
+这里 $\mathrm{dones}$ 只关心这批数据采完之后那一刻，两个环境各自是不是终止了（这个例子里两个环境都没有，所以是 $[0,0]$，会用 $\mathrm{last\_value}$ 去 bootstrap）。而 $\mathrm{episode\_starts}$ 有三行，对应这批数据内部的每一步：第 $0$ 步两个环境都是新回合的起点（也就是刚开始采的时候，两个环境恰好都处在一局游戏的开头）；第 $1$ 步都不是新起点；第 $2$ 步第一个环境又变成了新起点，说明第 $1$ 步的时候这个环境的那一局游戏已经结束了、第 $2$ 步是重新开的一局。
+
+你注意观察一下这里的规律：$\mathrm{episode\_starts}[t+1]=\mathrm{dones}[t]$——如果 $t+1$ 步是新回合的起点，那说明 $t$ 步一定是上一回合的终止（done）。换句话说，只用 $\mathrm{dones}$ 这一个量，理论上也完全可以实现 GAE：上一节我们看的那一版实现，就只用了类似 $\mathrm{dones}$ 的信息。只不过那一版没有考虑到"一批数据内部可能拼接了好几条不同的 episode"这种情况，而这里用 $\mathrm{episode\_starts}$ 把内部的回合边界也显式地记录了下来，处理得更严谨、更通用一些。
+
+\subsection{PPO 的训练流程}
+
+数据采集好、advantages 和 returns 也用 GAE 算好了，接下来就进入真正的训练环节。这是整节课信息量最大的一部分，我们一步一步仔细过。
+
+\subsubsection{学习率与裁剪范围的衰减}
+
+训练一开始，先把网络切到训练模式，然后更新学习率。这里的学习率不是一成不变的，用一个叫 $\mathrm{progress\_remaining}$ 的量来控制学习率随训练进度衰减：
+\[
+\mathrm{progress\_remaining} = 1 - \frac{\mathrm{num\_timesteps}}{\mathrm{total\_timesteps}}.
+\]
+训练刚开始的时候，$\mathrm{num\_timesteps}$ 接近 $0$，$\mathrm{progress\_remaining}$ 接近 $1$；训练快结束的时候，$\mathrm{progress\_remaining}$ 接近 $0$。默认是按这个比例线性衰减学习率，训练越往后学习率越小，这是很常见的一种调度方式。
+
+裁剪超参数 $\epsilon$（也就是 $\mathrm{clip\_range}$，默认值 $0.2$）同样可以设计成 $\mathrm{progress\_remaining}$ 的函数、随训练进度衰减，不一定非要是常数。除此之外还有一个 $\mathrm{clip\_range\_vf}$，是价值函数的裁剪范围，是 OpenAI 官方实现里特有的一个技巧，默认是不使用的（$\mathrm{None}$），我们稍后讲价值函数裁剪的时候再细讲。
+
+\subsubsection{多轮训练与打乱采样}
+
+PPO 一个很重要的特点是：同一批数据要拿来反复训练好几轮，这个轮数就是超参数 $\mathrm{n\_epochs}$（默认是 $10$）。每一轮里面，还要把整批数据打乱、分成一个个小批量（mini-batch）来训练：
+
+\begin{tcolorbox}[colback=gray!4,colframe=black!55,title=\textbf{多轮训练（对 epoch $=1,\dots,\mathrm{n\_epochs}$ 重复）}]
+\begin{enumerate}[leftmargin=2.2em,itemsep=3pt]
+  \item 把这批 $\mathrm{buffer\_size}\times \mathrm{n\_envs}$ 个样本的下标随机打乱（一次 permutation）；
+  \item 按 $\mathrm{batch\_size}$ 把打乱后的下标切成若干段，每一段就是一个 mini-batch；
+  \item 依次取出每个 mini-batch，执行下面几个小节里的训练步骤。
+\end{enumerate}
+\end{tcolorbox}
+
+这里有一个地方我要专门提醒你，乍一看好像自相矛盾：我们采集数据、算 GAE 的时候，是\textbf{严格按时间顺序}、倒序递推的（因为 $\adv_t$ 依赖 $\adv_{t+1}$），可是一到训练这一步，又把数据的顺序全部打乱了。这两件事看起来矛盾，其实一点也不矛盾。原因是：advantages 和 returns 是在采集完\textbf{那一刻}就已经用 GAE 算好、固定下来的两个数值；一旦算完，每一条样本 $(s_t,a_t,\ln\pi(a_t\mid s_t;\tol),\adv_t,V_t^{target})$ 就已经是一条自成一体、包含了完整训练信息的独立数据了，不再需要跟相邻时间步的数据发生联系。既然如此，训练阶段把这些样本打乱喂进网络，反而是有好处的——它打破了样本之间因为时间上相邻而带来的相关性，让每个 mini-batch 里的梯度更新更接近独立同分布采样的假设，训练会更稳定。
+
+\subsubsection{用新策略重新评估旧数据}
+
+这一步是整个 PPO 训练里"新"和"旧"两个策略碰头的地方，你一定要把这两者的角色分清楚。RolloutBuffer 里存的对数概率 $\ln\pi(a_t\mid s_t;\tol)$，是采集数据那一刻，用旧策略算出来的——数据一旦采完，这个值就固定不变了。而这里要做的，是拿\textbf{当前}策略（可能已经被这一轮的前面几个 mini-batch 更新过好几步了）去对同一批\textbf{旧}动作 $a_t$ 重新打分，一次前向传播同时得到三个量：
+\[
+\ln\pi(a_t\mid s_t;\bth),\qquad V_{\mathrm{pred}}(s_t)=v(s_t;\mathbf w),\qquad S\big[\pi(\cdot\mid s_t;\bth)\big].
+\]
+
+\subsubsection{优势归一化}
+
+这一步是把 GAE 算出来的 $\adv_t$，在每个 mini-batch 内部做一次标准化：
+\[
+\adv_t \;\leftarrow\; \frac{\adv_t - \mathrm{mean}(\adv)}{\mathrm{std}(\adv) + 10^{-8}}\qquad(\text{当 mini-batch 内样本数}>1\text{ 时}).
+\]
+减掉均值、除以标准差，让优势变成一个均值近似 $0$、标准差近似 $1$ 的量。这样做的好处是让不同 batch、不同时间点的优势值都在同一个数量级上，训练会更平稳，不会因为某个 batch 里优势值普遍偏大或偏小而导致更新步子忽大忽小。式子里要求"样本数 $>1$"，是为了防止 batch size 恰好等于 $1$ 的极端情况——只有一个样本的时候标准差是 $0$，会导致除零错误，所以特意加了这个保护；分母上的 $10^{-8}$ 也是同样的用意，防止标准差本身就非常接近 $0$ 的时候数值不稳定。
+
+\subsubsection{重要性权重 $r_t(\bth)$}
+
+有了新旧两个对数概率，重要性权重就可以直接算出来：
+\[
+r_t(\bth) = \exp\big(\ln\pi(a_t\mid s_t;\bth) - \ln\pi(a_t\mid s_t;\tol)\big) = \frac{\pi(a_t\mid s_t;\bth)}{\pi(a_t\mid s_t;\tol)}.
+\]
+这里之所以先做减法再取指数，而不是直接把两个概率相除，是因为对数概率在数值上更稳定（概率本身可能是很小的数，两个很小的数相除容易有精度问题，而对数概率相减再指数化，数值上更安全）。分子是当前策略对旧动作重新打的分，分母是旧策略当初采样这个动作时的概率，这正是我们在讲重要性采样、讲 PPO 目标函数由来时反复强调的那个比值。
+
+\subsubsection{Clipped Surrogate Loss}
+
+有了 $r_t(\bth)$ 和归一化之后的 $\adv_t$，裁剪代理目标函数就可以直接算出来了，跟我们前面推出来的公式完全对应：
+\[
+L^{CLIP}(\bth) = \E_t\Big[\min\big(r_t(\bth)\,\adv_t,\ \mathrm{clip}(r_t(\bth),\,1-\epsilon,\,1+\epsilon)\,\adv_t\big)\Big].
+\]
+因为我们要用梯度下降去\textbf{最大化}这个目标，而优化器默认是做最小化，所以要取一个负号，把"最大化 $L^{CLIP}$"变成"最小化 $-L^{CLIP}$"。
+
+训练过程中还会顺带监控一个量，叫 clip\_fraction，记录这个 batch 里有多大比例的样本，它的 $r_t(\bth)$ 被真正裁剪到了边界之外：
+\[
+\text{clip\_fraction} = \mathrm{mean}\Big(\mathbb 1\big[\,|r_t(\bth)-1| > \epsilon\,\big]\Big).
+\]
+这个量本身不参与训练，但是很有参考价值：如果这个比例长期偏高，说明新旧策略的差异经常超出裁剪范围，可能意味着更新步子迈得太大了。
+
+\subsection{价值函数的裁剪}
+
+前面提到过 $\mathrm{clip\_range\_vf}$ 这个参数，现在我们把它讲完整。它裁剪的对象，不是价值网络的输出本身，而是价值网络输出\textbf{相对旧价值}的\textbf{变化量}：
+\[
+V_{\mathrm{pred}}(s_t) =
+\begin{cases}
+v(s_t;\mathbf w), & \mathrm{clip\_range\_vf}=\mathrm{None}\ (\text{不裁剪，默认})\\[4pt]
+v(s_t;\mathbf w_{\mathrm{old}}) + \mathrm{clip}\big(v(s_t;\mathbf w)-v(s_t;\mathbf w_{\mathrm{old}}),\,-c,\,c\big), & \mathrm{clip\_range\_vf}=c\ (\text{裁剪})
+\end{cases}
+\]
+也就是说，如果当前价值网络的新输出跟采集数据那一刻的旧输出相比，变化幅度超过了 $c$，就把这个变化量截断在 $[-c,c]$ 这个区间里，再加回旧值上去，作为最终参与损失计算的 $V_{\mathrm{pred}}$。
+
+这个思路，跟我们裁剪策略的 $r_t(\bth)$ 是一脉相承的：都是不希望某一次更新让某个量（不管是策略的输出概率，还是价值网络的输出）相对旧版本变化太剧烈，用裁剪的方式把更新幅度框在一个可控的范围内。不过要提醒你，$\mathrm{clip\_range\_vf}$ 默认是不启用的——这是 OpenAI 原始实现里带的一个技巧，但实践中效果并不总是稳定更好，所以默认是关闭的，作为一个可选项。
+
+\subsection{KL 散度早停}
+
+多轮训练（$\mathrm{n\_epochs}$）有一个潜在风险：如果某一轮更新让新旧策略之间的差异变得太大，后面几轮的重要性采样就会变得不准确、训练会不稳定。这里用一个近似的 KL 散度来监控这件事，一旦发现差异过大，就提前中断当前这批数据剩下的训练：
+
+\begin{tcolorbox}[colback=gray!4,colframe=black!55,title=\textbf{KL 早停判据}]
+\begin{enumerate}[leftmargin=2.2em,itemsep=3pt]
+  \item 在不计梯度的前提下，计算近似 KL 散度：
+  \[
+  \widehat{\mathrm{KL}} = \mathrm{mean}\big(r_t(\bth) - 1 - \ln r_t(\bth)\big);
+  \]
+  \item 若设置了目标 $\mathrm{target\_kl}$，且 $\widehat{\mathrm{KL}} > 1.5\times \mathrm{target\_kl}$，则把 $\mathrm{continue\_training}$ 置为 False，提前结束当前这一轮 epoch 的训练。
+\end{enumerate}
+\end{tcolorbox}
+
+这里用到的估计式 $\widehat{\mathrm{KL}}=r-1-\ln r$（$r$ 就是我们前面讲的重要性权重 $r_t(\bth)$），出自 Schulman 本人的博客文章《Approximating KL Divergence》（\url{http://joschu.net/blog/kl-approx.html}），它有一个很好的性质：是一个\textbf{无偏}估计，并且方差比其他一些常见的近似方式要小，所以在实践中被广泛采用。这里我顺带提一句，后来很多算法——包括最近 DeepSeek 提出的 GRPO——也采用了类似的 KL 散度估计方式。
+
+整段计算都是在"不计梯度"的前提下做的，因为 $\widehat{\mathrm{KL}}$ 只是一个用来监控、决定要不要早停的量，它本身不参与反向传播、不用来更新参数。这里用 $1.5\times\mathrm{target\_kl}$ 而不是直接用 $\mathrm{target\_kl}$ 本身作为阈值，是留了一点经验性的缓冲——避免因为单个 mini-batch 偶然的波动，就过早、过于敏感地触发早停。
+
+\subsection{总结}
+
+\begin{tcolorbox}[colback=red!3,colframe=red!55!black,title=\textbf{Summary：PPO 训练一轮的完整流程}]
+\begin{enumerate}[leftmargin=1.6em,itemsep=3pt]
+  \item 把策略网络切到训练模式，更新学习率，根据 $\mathrm{progress\_remaining}$ 算出当前的裁剪范围 $\epsilon$ 以及可能存在的 $\mathrm{clip\_range\_vf}$。
+  \item 对同一批数据，重复训练 $\mathrm{n\_epochs}$ 轮；每一轮内部把样本打乱、切成 mini-batch。
+  \item 每个 mini-batch：用当前策略重新评估旧动作，得到新的 $\ln\pi(a_t\mid s_t;\bth)$、$V_{\mathrm{pred}}(s_t)$、$S[\pi]$；对 advantages 做归一化（可选）；算出重要性权重 $r_t(\bth)=\exp(\ln\pi(a_t\mid s_t;\bth)-\ln\pi(a_t\mid s_t;\tol))$。
+  \item 用 $r_t(\bth)$ 和 $\adv_t$ 算出 clipped surrogate loss $L^{CLIP}(\bth)$；用 $V_{\mathrm{pred}}$（可选裁剪）和 $V^{target}$ 算出价值损失 $L^{VF}(\bth)$；用 $S[\pi]$ 算出熵项；三者按 $L^{CLIP}-c_1 L^{VF}+c_2 S$ 合成总损失，反传、更新参数。
+  \item 用近似 KL 散度 $r-1-\ln r$ 监控新旧策略的偏离程度，一旦超过 $1.5\times\mathrm{target\_kl}$，提前结束当前 epoch 的训练。
+\end{enumerate}
+\end{tcolorbox}
+
+最后再强调一下 GAE 这一部分：这里用 $\mathrm{dones}$ 和 $\mathrm{episode\_starts}$ 两个矩阵分别处理"这批数据最后一步是否需要 bootstrap"和"内部各步是否是新回合起点"这两件事，比我们上一节课看到的实现考虑得更周全——它能正确处理一批数据内部拼接了多条 episode 的情况，这在并行采样、采样步数又不一定和单条 episode 长度对齐的时候，是必须处理好的细节。
+
+好，PPO 这一整套我们就讲完了：从策略梯度和 TRPO 出发，推导出裁剪代理目标函数，用 GAE 解决了优势函数怎么估计的问题，又把完整目标函数和一整套算法流程过了一遍。这套课不涉及 PPO 在大语言模型里的应用、也就是不涉及现在很热的 RLHF 那一整套东西——那是另外的题目了。这节课就讲到这里，谢谢大家。
+
+
+
+\end{document}
